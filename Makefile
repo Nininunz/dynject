@@ -27,19 +27,21 @@ CFLAGS_LOADER = $(CFLAGS) -lobjc
 all: $(BINARY_DAEMON) $(BINARY_LOADER)
 
 test: | $(BUILD_DIR)
-	$(CC) $(CFLAGS_DAEMON) -o $(BUILD_DIR)/test_daemon_policy tests/test_daemon_policy.c log.c
+	$(CC) $(CFLAGS_DAEMON) -o $(BUILD_DIR)/test_daemon_policy tests/test_daemon_policy.c log.c tweak_trust.c
 	$(BUILD_DIR)/test_daemon_policy
 	$(CC) $(CFLAGS_LOADER) -o $(BUILD_DIR)/test_amfid_stub tests/test_amfid_stub.c amfid_stub.s log.c
 	$(BUILD_DIR)/test_amfid_stub
 	$(CC) $(CFLAGS_LOADER) -o $(BUILD_DIR)/test_loader_stop tests/test_loader_stop.c amfid_stub.s log.c
 	$(BUILD_DIR)/test_loader_stop
+	$(CC) $(CFLAGS_DAEMON) -o $(BUILD_DIR)/test_daemon_approval tests/test_daemon_approval.c log.c tweak_trust.c
+	$(BUILD_DIR)/test_daemon_approval
 
 $(BUILD_DIR):
 	@mkdir -p $@
 
-$(BINARY_DAEMON): $(SOURCE_DAEMON) log.c log.h $(ENTITLEMENTS) | $(BUILD_DIR)
+$(BINARY_DAEMON): $(SOURCE_DAEMON) log.c log.h tweak_trust.c tweak_trust.h $(ENTITLEMENTS) | $(BUILD_DIR)
 	@echo "[compile] $(SOURCE_DAEMON)"
-	$(CC) $(CFLAGS_DAEMON) -o $@ $(SOURCE_DAEMON) log.c
+	$(CC) $(CFLAGS_DAEMON) -o $@ $(SOURCE_DAEMON) log.c tweak_trust.c
 	codesign -f -s - --entitlements $(ENTITLEMENTS) $@
 	@echo "[+] $(BINARY_DAEMON)"
 

@@ -29,10 +29,12 @@
 #include <unistd.h>
 
 #include "log.h"
+#include "tweak_trust.h"
 
 #define MAX_DYLIBS 32
 #define MAX_OVERRIDES 64
 #define MAX_RULES 128
+#define MAX_APPROVALS 64
 
 #define HW_BP_BCR_ENABLE 0x1E5U
 /* How long a launch may take to reach posix_spawn. xpcproxy needs more than
@@ -50,8 +52,22 @@ typedef struct {
       int allow;
     } overrides[MAX_OVERRIDES];
     int override_count;
+    /* From a dylib-sha256 line for this path (any order in the file). */
+    int has_approval;
+    unsigned char approved_sha256[32];
   } dylibs[MAX_DYLIBS];
   int dylib_count;
+  /* dylib-sha256 lines as read; matched to dylibs by path once the whole file is read. */
+  struct {
+    char path[PATH_MAX];
+    unsigned char digest[32];
+  } approvals[MAX_APPROVALS];
+  int approval_count;
+  int malformed_approvals;
+  /* dylib-approval:enforce skips a dylib without a matching approval; audit (the default, also when the line is
+     missing) logs it and injects as before. */
+  int approval_enforce;
+  int approval_mode_invalid;
   char allow_rules[MAX_RULES][PATH_MAX];
   int allow_count;
   char deny_rules[MAX_RULES][PATH_MAX];
@@ -146,6 +162,24 @@ static void config_attach_overrides(const PendingOverride* pending,
     g_config.dylibs[i].overrides[oi].allow = pending[k].allow;
     g_config.dylibs[i].override_count++;
   }
+}
+
+/* Matches dylib-sha256 lines to dylib lines by path, so their order in the file doesn't matter. A later line for
+ * the same path wins. Returns how many approvals name no configured dylib. */
+static int config_attach_approvals(void) {
+  int unmatched = 0;
+  for (int a = 0; a < g_config.approval_count; a++) {
+    int found = 0;
+    for (int i = 0; i < g_config.dylib_count; i++) {
+      if (strcmp(g_config.dylibs[i].path, g_config.approvals[a].path) == 0) {
+        g_config.dylibs[i].has_approval = 1;
+        memcpy(g_config.dylibs[i].approved_sha256, g_config.approvals[a].digest, 32);
+        found = 1;
+      }
+    }
+    if (!found) unmatched++;
+  }
+  return unmatched;
 }
 
 static void config_load(const char* path) {
@@ -305,12 +339,37 @@ static void config_load(const char* path) {
 
     } else if (strcmp(key, "skip_helpers") == 0) {
       config_set_bool(&g_config.skip_helpers, key, value, line_no);
+
+    } else if (strcmp(key, "dylib-sha256") == 0) {
+      /* dylib-sha256:<path>:<64 hex>. The digest has no colon, so the last one splits. */
+      char* sep = strrchr(value, ':');
+      unsigned char digest[32];
+      if (sep == NULL || sep == value || !tweak_parse_sha256(sep + 1, digest) ||
+          g_config.approval_count >= MAX_APPROVALS) {
+        g_config.malformed_approvals++;
+        continue;
+      }
+      *sep = '\0';
+      strlcpy(g_config.approvals[g_config.approval_count].path, value, PATH_MAX);
+      memcpy(g_config.approvals[g_config.approval_count].digest, digest, 32);
+      g_config.approval_count++;
+
+    } else if (strcmp(key, "dylib-approval") == 0) {
+      if (strcmp(value, "enforce") == 0) {
+        g_config.approval_enforce = 1;
+      } else if (strcmp(value, "audit") == 0) {
+        g_config.approval_enforce = 0;
+      } else {
+        g_config.approval_enforce = 0;
+        g_config.approval_mode_invalid = 1;
+      }
     }
   }
 
   fclose(file);
   config_attach_overrides(pending, pending_count);
   free(pending);
+  config_attach_approvals();
 }
 
 typedef enum {
@@ -426,6 +485,96 @@ static int find_intercept_addresses(void) {
   }
 
   return 0;
+}
+
+typedef enum {
+  APPROVAL_OK = 1,
+  APPROVAL_MISSING,
+  APPROVAL_MISMATCH,
+  APPROVAL_UNSAFE,
+} ApprovalState;
+
+/* The last hash of each configured dylib, reused while the file's identity and times are unchanged, so a launch
+ * doesn't read the whole file again. Indexed like g_config.dylibs. */
+static struct {
+  int valid;
+  dev_t dev;
+  ino_t ino;
+  off_t size;
+  struct timespec mtime;
+  struct timespec ctime;
+  unsigned char digest[32];
+  ApprovalState logged; /* last state logged in audit mode (0: none yet) */
+} g_digest_cache[MAX_DYLIBS];
+static pthread_mutex_t g_digest_lock = PTHREAD_MUTEX_INITIALIZER;
+static unsigned long g_digest_computations; /* for tests */
+
+static int same_file_state(int i, const struct stat* st) {
+  return g_digest_cache[i].valid && g_digest_cache[i].dev == st->st_dev &&
+         g_digest_cache[i].ino == st->st_ino && g_digest_cache[i].size == st->st_size &&
+         g_digest_cache[i].mtime.tv_sec == st->st_mtimespec.tv_sec &&
+         g_digest_cache[i].mtime.tv_nsec == st->st_mtimespec.tv_nsec &&
+         g_digest_cache[i].ctime.tv_sec == st->st_ctimespec.tv_sec &&
+         g_digest_cache[i].ctime.tv_nsec == st->st_ctimespec.tv_nsec;
+}
+
+/* Whether g_config.dylibs[i] is the build its dylib-sha256 line approves. The path has to open through root- (or,
+ * in tests, owner-) controlled components without symlinks. `actual_hex` gets the file's digest when it was read
+ * (65 bytes). */
+static ApprovalState dylib_approval(int i, const char** reason, char* actual_hex) {
+  struct stat st;
+  unsigned char digest[32];
+  int fd;
+
+  actual_hex[0] = '\0';
+  fd = tweak_open_trusted(g_config.dylibs[i].path, geteuid(), reason);
+  if (fd < 0) return APPROVAL_UNSAFE;
+  if (fstat(fd, &st) != 0) {
+    *reason = "unreadable";
+    close(fd);
+    return APPROVAL_UNSAFE;
+  }
+  pthread_mutex_lock(&g_digest_lock);
+  int cached = same_file_state(i, &st);
+  if (cached) memcpy(digest, g_digest_cache[i].digest, 32);
+  pthread_mutex_unlock(&g_digest_lock);
+  if (!cached) {
+    if (!tweak_hash_fd(fd, &st, digest, reason)) {
+      close(fd);
+      return APPROVAL_UNSAFE;
+    }
+    pthread_mutex_lock(&g_digest_lock);
+    g_digest_computations++;
+    g_digest_cache[i].valid = 1;
+    g_digest_cache[i].dev = st.st_dev;
+    g_digest_cache[i].ino = st.st_ino;
+    g_digest_cache[i].size = st.st_size;
+    g_digest_cache[i].mtime = st.st_mtimespec;
+    g_digest_cache[i].ctime = st.st_ctimespec;
+    memcpy(g_digest_cache[i].digest, digest, 32);
+    pthread_mutex_unlock(&g_digest_lock);
+  }
+  close(fd);
+  for (int b = 0; b < 32; b++) snprintf(actual_hex + b * 2, 3, "%02x", digest[b]);
+  if (!g_config.dylibs[i].has_approval) {
+    *reason = "no dylib-sha256 line";
+    return APPROVAL_MISSING;
+  }
+  if (memcmp(digest, g_config.dylibs[i].approved_sha256, 32) != 0) {
+    *reason = "the file isn't the approved build";
+    return APPROVAL_MISMATCH;
+  }
+  *reason = "ok";
+  return APPROVAL_OK;
+}
+
+/* Audit mode logs a dylib's approval problem when it first appears or changes, not at every launch. */
+static int approval_state_changed(int i, ApprovalState state) {
+  pthread_mutex_lock(&g_digest_lock);
+  int changed = g_digest_cache[i].logged != state;
+  g_digest_cache[i].logged = state;
+  pthread_mutex_unlock(&g_digest_lock);
+  return changed;
 }
 
 #define INFO_PLIST_MAX (1024 * 1024)
@@ -578,6 +727,25 @@ static const char* build_dyld_for_bundle(const char* bundle_id,
       LOG("SKIP dylib[%d] %s: file not found (remove from config to suppress)",
           i, g_config.dylibs[i].path);
       continue;
+    }
+
+    {
+      const char* why = "";
+      char actual[65];
+      ApprovalState state = dylib_approval(i, &why, actual);
+      if (state != APPROVAL_OK) {
+        if (g_config.approval_enforce) {
+          LOG("SKIP dylib[%d] %s: not approved: %s%s%.16s", i, g_config.dylibs[i].path, why,
+              actual[0] ? "; file sha256 " : "", actual);
+          continue;
+        }
+        if (approval_state_changed(i, state)) {
+          LOG("AUDIT dylib[%d] %s: not approved: %s%s%.16s; injected (dylib-approval:audit)", i,
+              g_config.dylibs[i].path, why, actual[0] ? "; file sha256 " : "", actual);
+        }
+      } else if (approval_state_changed(i, state)) {
+        VLOG("dylib[%d] %s: approved (sha256 %.16s)", i, g_config.dylibs[i].path, actual);
+      }
     }
 
     /* Never hand dyld part of a path. */
@@ -1711,10 +1879,34 @@ int main(int argc, char* argv[]) {
         g_config_warning_count - MAX_CONFIG_WARNINGS);
   }
 
+  {
+    /* The config decides what runs in every app: with approvals enforced it has to be root-controlled. */
+    const char* cfg = config_path != NULL ? config_path : "/opt/dynject/etc/dynjectd.conf";
+    const char* why = "";
+    int fd = tweak_open_trusted(cfg, geteuid(), &why);
+    if (fd >= 0) {
+      close(fd);
+    } else if (g_config.approval_enforce) {
+      LOG("ERROR config %s isn't root-controlled (%s); dylib-approval:enforce refuses to start", cfg, why);
+      return 1;
+    } else {
+      LOG("AUDIT config %s isn't root-controlled (%s)", cfg, why);
+    }
+  }
+
   for (i = 0; i < g_config.dylib_count; i++) {
     LOG("dylib[%d] %s (%s, %d override(s))", i, g_config.dylibs[i].path,
         g_config.dylibs[i].default_allow ? "allow-all" : "deny-all",
         g_config.dylibs[i].override_count);
+  }
+  {
+    int approved = 0;
+    for (i = 0; i < g_config.dylib_count; i++) approved += g_config.dylibs[i].has_approval;
+    int unmatched = config_attach_approvals();
+    LOG("approval: %s; %d of %d dylib(s) have a dylib-sha256 line%s", g_config.approval_enforce ? "enforce" : "audit",
+        approved, g_config.dylib_count, g_config.approval_mode_invalid ? "; unknown dylib-approval value, using audit" : "");
+    if (g_config.malformed_approvals > 0) LOG("ignored %d malformed dylib-sha256 line(s)", g_config.malformed_approvals);
+    if (unmatched > 0) LOG("%d dylib-sha256 line(s) name no configured dylib", unmatched);
   }
 
   es_client = NULL;

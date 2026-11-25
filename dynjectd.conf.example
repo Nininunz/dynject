@@ -24,6 +24,20 @@
 # has to match the app's identifier too, and a deny override applies if it
 # matches either.
 #
+# dylib-sha256:path:64_hex_digest   approve these exact bytes of a dylib
+#                                   (shasum -a 256 on the installed file)
+# dylib-approval:audit              the default: a dylib without a matching
+#                                   approval is logged once ("AUDIT ...") and
+#                                   still injected
+# dylib-approval:enforce            such a dylib is skipped ("SKIP ... not
+#                                   approved"), and dynjectd refuses to start
+#                                   if this config isn't root-controlled
+#
+# Approval lines may come before or after their dylib line. A dylib's path
+# must open through root-owned directories without symlinks, and no component
+# may be writable by group or other; otherwise it counts as not approved.
+# The digest is recomputed only when the file's inode, size or times change.
+#
 # Examples:
 #
 #   Inject everywhere:
