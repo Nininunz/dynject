@@ -397,6 +397,16 @@ static void check_verified_policy(void) {
   g_config.dylibs[0].override_count = 0;
 }
 
+static void check_ui_paths(void) {
+  assert(path_is_ui_app("/Applications/Foo.app/Contents/MacOS/Foo"));
+  assert(path_is_ui_app("/System/Applications/Calculator.app/Contents/MacOS/Calculator"));
+  /* where Safari really runs from */
+  assert(path_is_ui_app("/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari"));
+  assert(path_is_ui_app("/System/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari"));
+  assert(!path_is_ui_app("/System/Volumes/Preboot/Cryptexes/App/usr/bin/tool"));
+  assert(!path_is_ui_app("/usr/libexec/Foo.app/Contents/MacOS/Foo"));
+}
+
 static int is_daemon(const char* label) {
   return service_name_is_system_daemon(label, strlen(label));
 }
@@ -664,6 +674,7 @@ int main(void) {
   check_value_capacity();
   check_bundle_identifier();
   check_verified_policy();
+  check_ui_paths();
   check_daemon_names();
   check_config();
   check_wait();

@@ -394,8 +394,17 @@ static const char* match_skip_reason(MatchResult result) {
 }
 
 static int path_is_ui_app(const char* path) {
-  static const char* ui_prefixes[] = {"/Applications/", "/System/Applications/",
-                                      "/System/Library/CoreServices/", NULL};
+  /* Safari and other apps delivered in a cryptex run from the last two, not
+   * from /Applications. Their signatures ask for library validation, so they
+   * only take a tweak where that is switched off (DisableLibraryValidation);
+   * elsewhere they are matched and dyld drops the dylib without a word. */
+  static const char* ui_prefixes[] = {
+      "/Applications/",
+      "/System/Applications/",
+      "/System/Library/CoreServices/",
+      "/System/Volumes/Preboot/Cryptexes/App/System/Applications/",
+      "/System/Cryptexes/App/System/Applications/",
+      NULL};
   size_t prefix_len;
   int i;
 
