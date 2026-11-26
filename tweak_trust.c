@@ -6,12 +6,41 @@
 #include <limits.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/acl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 static int safe_owner(const struct stat* st, uid_t owner) {
   return (st->st_uid == 0 || st->st_uid == owner) &&
          (st->st_mode & (S_IWGRP | S_IWOTH)) == 0;
+}
+
+/* Whether an access control list on the open file or directory lets anyone
+   change it. The mode bits don't show that: a root-owned 0755 folder can still
+   carry "user:someone allow add_file". Deny entries only take rights away. */
+static int acl_allows_change(int fd) {
+  static const acl_perm_t changing[] = {
+      ACL_WRITE_DATA,       ACL_APPEND_DATA,          ACL_DELETE,
+      ACL_DELETE_CHILD,     ACL_WRITE_ATTRIBUTES,     ACL_WRITE_EXTATTRIBUTES,
+      ACL_WRITE_SECURITY,   ACL_CHANGE_OWNER};
+  acl_t acl = acl_get_fd_np(fd, ACL_TYPE_EXTENDED);
+  acl_entry_t entry;
+  int which = ACL_FIRST_ENTRY;
+  int found = 0;
+
+  if (acl == NULL) return 0; /* no list */
+  while (!found && acl_get_entry(acl, which, &entry) == 0) {
+    acl_tag_t tag;
+    acl_permset_t permset;
+    which = ACL_NEXT_ENTRY;
+    if (acl_get_tag_type(entry, &tag) != 0 || tag != ACL_EXTENDED_ALLOW) continue;
+    if (acl_get_permset(entry, &permset) != 0) continue;
+    for (size_t i = 0; i < sizeof(changing) / sizeof(changing[0]); i++) {
+      if (acl_get_perm_np(permset, changing[i]) == 1) found = 1;
+    }
+  }
+  acl_free(acl);
+  return found;
 }
 
 int tweak_open_trusted(const char* path, uid_t owner, const char** reason) {
@@ -22,7 +51,8 @@ int tweak_open_trusted(const char* path, uid_t owner, const char** reason) {
   if (!path || path[0] != '/' || strlen(path) >= PATH_MAX) return -1;
   dir = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   if (dir < 0 || fstat(dir, &st) != 0 || !S_ISDIR(st.st_mode) ||
-      st.st_uid != 0 || (st.st_mode & (S_IWGRP | S_IWOTH))) {
+      st.st_uid != 0 || (st.st_mode & (S_IWGRP | S_IWOTH)) ||
+      acl_allows_change(dir)) {
     *reason = "unsafe root directory";
     if (dir >= 0) close(dir);
     return -1;
@@ -47,6 +77,10 @@ int tweak_open_trusted(const char* path, uid_t owner, const char** reason) {
     if (!safe_owner(&st, owner) ||
         (last ? !S_ISREG(st.st_mode) : !S_ISDIR(st.st_mode))) {
       *reason = "file or directory is not owner-controlled";
+      break;
+    }
+    if (acl_allows_change(next)) {
+      *reason = "an access control list lets others change it";
       break;
     }
     close(dir);

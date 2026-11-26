@@ -127,16 +127,16 @@ int main(void) {
   load(text);
   expect(g_b);
 
-  /* Malformed lines are counted and ignored; an unknown mode falls back to audit. */
+  /* Malformed lines are counted and ignored; an unknown mode enforces (a typo doesn't switch the check off). */
   snprintf(text, sizeof(text), "dylib-approval:strict\ndylib:%s:allow\ndylib-sha256:%s:zz\ndylib-sha256:%s\n"
                                "dylib-sha256:%s:%s0\ndylib-sha256:/nowhere/libX.dylib:%s\n",
            g_a, g_a, g_hex_a, g_a, g_hex_a, g_hex_a);
   load(text);
-  assert(!g_config.approval_enforce && g_config.approval_mode_invalid);
+  assert(g_config.approval_enforce && g_config.approval_mode_invalid);
   assert(g_config.malformed_approvals == 3);
   assert(g_config.dylibs[0].has_approval == 0);
   assert(config_attach_approvals() == 1); /* the /nowhere line names no dylib */
-  expect(g_a);
+  expect("");
 
   /* The digest is computed once per file and reused while it's unchanged; a rewrite (same size, new bytes) is
    * noticed at the next launch. */
@@ -160,6 +160,28 @@ int main(void) {
   load(text);
   expect(both);
   assert(chmod(g_dir, 0755) == 0);
+
+  /* An access control list that lets someone else write counts like a writable mode, on the folder or the file.
+   * One that only denies changes nothing. */
+  snprintf(text, sizeof(text), "dylib-approval:enforce\ndylib:%s:allow\ndylib:%s:allow\ndylib-sha256:%s:%s\ndylib-sha256:%s:%s\n",
+           g_a, g_b, g_a, g_hex_a, g_b, g_hex_b);
+  load(text);
+  expect(both);
+  char command[2 * PATH_MAX];
+  snprintf(command, sizeof(command), "chmod +a 'everyone allow add_file' '%s'", g_dir);
+  assert(system(command) == 0);
+  expect("");
+  snprintf(command, sizeof(command), "chmod -N '%s'", g_dir);
+  assert(system(command) == 0);
+  expect(both);
+  snprintf(command, sizeof(command), "chmod +a 'everyone allow write' '%s'", g_b);
+  assert(system(command) == 0);
+  expect(g_a);
+  snprintf(command, sizeof(command), "chmod -N '%s' && chmod +a 'everyone deny delete' '%s'", g_b, g_b);
+  assert(system(command) == 0);
+  expect(both);
+  snprintf(command, sizeof(command), "chmod -N '%s'", g_b);
+  assert(system(command) == 0);
 
   /* A symlink is refused even when it points at an approved file. */
   assert(symlink(g_a, g_link) == 0);

@@ -360,7 +360,8 @@ static void config_load(const char* path) {
       } else if (strcmp(value, "audit") == 0) {
         g_config.approval_enforce = 0;
       } else {
-        g_config.approval_enforce = 0;
+        /* A typo must not switch the check off: enforce, and say so. */
+        g_config.approval_enforce = 1;
         g_config.approval_mode_invalid = 1;
       }
     }
@@ -1904,7 +1905,7 @@ int main(int argc, char* argv[]) {
     for (i = 0; i < g_config.dylib_count; i++) approved += g_config.dylibs[i].has_approval;
     int unmatched = config_attach_approvals();
     LOG("approval: %s; %d of %d dylib(s) have a dylib-sha256 line%s", g_config.approval_enforce ? "enforce" : "audit",
-        approved, g_config.dylib_count, g_config.approval_mode_invalid ? "; unknown dylib-approval value, using audit" : "");
+        approved, g_config.dylib_count, g_config.approval_mode_invalid ? "; unknown dylib-approval value, enforcing" : "");
     if (g_config.malformed_approvals > 0) LOG("ignored %d malformed dylib-sha256 line(s)", g_config.malformed_approvals);
     if (unmatched > 0) LOG("%d dylib-sha256 line(s) name no configured dylib", unmatched);
   }

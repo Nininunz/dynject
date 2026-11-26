@@ -35,7 +35,9 @@
 #
 # Approval lines may come before or after their dylib line. A dylib's path
 # must open through root-owned directories without symlinks, and no component
-# may be writable by group or other; otherwise it counts as not approved.
+# may be writable by group or other, by mode or by an access control list;
+# otherwise it counts as not approved. A dylib-approval value other than audit
+# or enforce is taken as enforce.
 # The digest is recomputed only when the file's inode, size or times change.
 #
 # Examples:
