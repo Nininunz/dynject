@@ -502,6 +502,7 @@ typedef enum {
   APPROVAL_MISSING,
   APPROVAL_MISMATCH,
   APPROVAL_UNSAFE,
+  APPROVAL_DEPENDENCY, /* the approved file links a library that isn't a system one */
 } ApprovalState;
 
 /* The last hash of each configured dylib, reused while the file's identity and times are unchanged, so a launch
@@ -514,6 +515,8 @@ static struct {
   struct timespec mtime;
   struct timespec ctime;
   unsigned char digest[32];
+  int links_ok;           /* tweak_links_only_system, for the same file state */
+  char links_reason[160]; /* why not: "links a library outside the system: @rpath/x.dylib" */
   ApprovalState logged; /* last state logged in audit mode (0: none yet) */
 } g_digest_cache[MAX_DYLIBS];
 static pthread_mutex_t g_digest_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -532,8 +535,10 @@ static int same_file_state(int i, const struct stat* st) {
  * in tests, owner-) controlled components without symlinks. `actual_hex` gets the file's digest when it was read
  * (65 bytes). */
 static ApprovalState dylib_approval(int i, const char** reason, char* actual_hex) {
+  static _Thread_local char links_reason[160];
   struct stat st;
   unsigned char digest[32];
+  int links_ok = 0;
   int fd;
 
   actual_hex[0] = '\0';
@@ -546,12 +551,28 @@ static ApprovalState dylib_approval(int i, const char** reason, char* actual_hex
   }
   pthread_mutex_lock(&g_digest_lock);
   int cached = same_file_state(i, &st);
-  if (cached) memcpy(digest, g_digest_cache[i].digest, 32);
+  if (cached) {
+    memcpy(digest, g_digest_cache[i].digest, 32);
+    links_ok = g_digest_cache[i].links_ok;
+    strlcpy(links_reason, g_digest_cache[i].links_reason, sizeof(links_reason));
+  }
   pthread_mutex_unlock(&g_digest_lock);
   if (!cached) {
+    char offender[128];
+    const char* why = "";
+
     if (!tweak_hash_fd(fd, &st, digest, reason)) {
       close(fd);
       return APPROVAL_UNSAFE;
+    }
+    /* The same bytes also say what dyld will load after this file. */
+    links_ok = tweak_links_only_system(fd, offender, sizeof(offender), &why);
+    if (links_ok) {
+      links_reason[0] = '\0';
+    } else if (offender[0] != '\0') {
+      snprintf(links_reason, sizeof(links_reason), "%s: %s", why, offender);
+    } else {
+      snprintf(links_reason, sizeof(links_reason), "its libraries can't be read (%s)", why);
     }
     pthread_mutex_lock(&g_digest_lock);
     g_digest_computations++;
@@ -562,6 +583,8 @@ static ApprovalState dylib_approval(int i, const char** reason, char* actual_hex
     g_digest_cache[i].mtime = st.st_mtimespec;
     g_digest_cache[i].ctime = st.st_ctimespec;
     memcpy(g_digest_cache[i].digest, digest, 32);
+    g_digest_cache[i].links_ok = links_ok;
+    strlcpy(g_digest_cache[i].links_reason, links_reason, sizeof(g_digest_cache[i].links_reason));
     pthread_mutex_unlock(&g_digest_lock);
   }
   close(fd);
@@ -573,6 +596,12 @@ static ApprovalState dylib_approval(int i, const char** reason, char* actual_hex
   if (memcmp(digest, g_config.dylibs[i].approved_sha256, 32) != 0) {
     *reason = "the file isn't the approved build";
     return APPROVAL_MISMATCH;
+  }
+  /* The approval is for this file only. What it links must be the system's,
+   * or the approved bytes would bring unapproved ones with them. */
+  if (!links_ok) {
+    *reason = links_reason;
+    return APPROVAL_DEPENDENCY;
   }
   *reason = "ok";
   return APPROVAL_OK;

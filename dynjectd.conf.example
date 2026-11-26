@@ -40,6 +40,12 @@
 # or enforce is taken as enforce.
 # The digest is recomputed only when the file's inode, size or times change.
 #
+# An approval covers one file. An approved dylib may link only system
+# libraries (/System/Library/..., /usr/lib/...): one that names any other
+# library (@rpath/..., @loader_path/..., /usr/local/...) counts as not
+# approved, because those bytes aren't covered. Link such code statically.
+# What a tweak loads by itself while it runs (dlopen) isn't checked.
+#
 # Examples:
 #
 #   Inject everywhere:

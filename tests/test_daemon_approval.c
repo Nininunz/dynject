@@ -19,6 +19,31 @@ static void write_file(const char* path, const char* text) {
   assert(chmod(path, 0644) == 0);
 }
 
+/* Real libraries to approve: the engine also reads what an approved file links. A, B and C link only the system;
+ * Dep links A by "@rpath/libA.dylib". Built once into build/test-approval-fixtures. */
+static char g_fixtures[PATH_MAX];
+
+static void build_fixtures(void) {
+  char command[4 * PATH_MAX];
+  assert(realpath("build", g_fixtures) != NULL);
+  strlcat(g_fixtures, "/test-approval-fixtures", sizeof(g_fixtures));
+  snprintf(command, sizeof(command),
+           "rm -rf '%s' && mkdir -p '%s' && cd '%s' && "
+           "for n in A B C; do echo \"int fixture_$n(void) { return '$n'; }\" > $n.c && "
+           "clang -arch arm64e -dynamiclib -install_name @rpath/lib$n.dylib -o $n.dylib $n.c || exit 1; done && "
+           "echo 'int fixture_A(void); int fixture_dep(void) { return fixture_A(); }' > Dep.c && "
+           "clang -arch arm64e -dynamiclib -install_name @rpath/libDep.dylib -o Dep.dylib Dep.c A.dylib",
+           g_fixtures, g_fixtures, g_fixtures);
+  assert(system(command) == 0);
+}
+
+/* Puts fixture `name` at `path`, as an install would. */
+static void put(const char* path, const char* name) {
+  char command[3 * PATH_MAX];
+  snprintf(command, sizeof(command), "cp '%s/%s.dylib' '%s' && chmod 644 '%s'", g_fixtures, name, path, path);
+  assert(system(command) == 0);
+}
+
 static void hex_of(const char* path, char out[65]) {
   unsigned char digest[32];
   struct stat st;
@@ -82,8 +107,9 @@ int main(void) {
   snprintf(g_a, sizeof(g_a), "%s/libA.dylib", g_dir);
   snprintf(g_b, sizeof(g_b), "%s/libB.dylib", g_dir);
   snprintf(g_link, sizeof(g_link), "%s/libLink.dylib", g_dir);
-  write_file(g_a, "AAAA");
-  write_file(g_b, "BBBB");
+  build_fixtures();
+  put(g_a, "A");
+  put(g_b, "B");
   hex_of(g_a, g_hex_a);
   hex_of(g_b, g_hex_b);
   snprintf(both, sizeof(both), "%s:%s", g_a, g_b);
@@ -146,10 +172,10 @@ int main(void) {
   unsigned long before = g_digest_computations;
   for (int i = 0; i < 100; i++) expect(both);
   assert(g_digest_computations - before == 2);
-  write_file(g_b, "CCCC");
+  put(g_b, "C");
   expect(g_a);
   assert(g_digest_computations - before == 3);
-  write_file(g_b, "BBBB");
+  put(g_b, "B");
   expect(both);
 
   /* The path must be owner-controlled: a group-writable folder fails enforce, and audit still injects. */
@@ -183,6 +209,63 @@ int main(void) {
   snprintf(command, sizeof(command), "chmod -N '%s'", g_b);
   assert(system(command) == 0);
 
+  /* An approval is for one file. A library that links another one outside the system would bring unapproved
+   * bytes with it: enforce skips it although its own hash is approved, audit logs it and injects. */
+  {
+    char dep[PATH_MAX], junk[PATH_MAX], hex_dep[65], hex_junk[65], offender[128];
+    const char* why = "";
+    snprintf(dep, sizeof(dep), "%s/libDep.dylib", g_dir);
+    snprintf(junk, sizeof(junk), "%s/libJunk.dylib", g_dir);
+    put(dep, "Dep");
+    write_file(junk, "not a library");
+    hex_of(dep, hex_dep);
+    hex_of(junk, hex_junk);
+
+    int fd = open(dep, O_RDONLY);
+    assert(fd >= 0 && !tweak_links_only_system(fd, offender, sizeof(offender), &why));
+    assert(strcmp(offender, "@rpath/libA.dylib") == 0);
+    close(fd);
+    fd = open(g_a, O_RDONLY);
+    assert(fd >= 0 && tweak_links_only_system(fd, offender, sizeof(offender), &why) && offender[0] == '\0');
+    close(fd);
+    fd = open(junk, O_RDONLY);
+    assert(fd >= 0 && !tweak_links_only_system(fd, offender, sizeof(offender), &why) && offender[0] == '\0');
+    close(fd);
+
+    snprintf(text, sizeof(text), "dylib-approval:enforce\ndylib:%s:allow\ndylib:%s:allow\ndylib:%s:allow\n"
+                                 "dylib-sha256:%s:%s\ndylib-sha256:%s:%s\ndylib-sha256:%s:%s\n",
+             g_a, dep, junk, g_a, g_hex_a, dep, hex_dep, junk, hex_junk);
+    load(text);
+    expect(g_a);
+    const char* reason = "";
+    char actual[65];
+    assert(dylib_approval(1, &reason, actual) == APPROVAL_DEPENDENCY);
+    assert(strcmp(reason, "links a library outside the system: @rpath/libA.dylib") == 0);
+    assert(dylib_approval(1, &reason, actual) == APPROVAL_DEPENDENCY); /* from the cache, the same */
+    assert(strstr(reason, "@rpath/libA.dylib") != NULL);
+    assert(dylib_approval(2, &reason, actual) == APPROVAL_DEPENDENCY);
+    assert(strstr(reason, "can't be read") != NULL);
+
+    snprintf(text, sizeof(text), "dylib-approval:audit\ndylib:%s:allow\ndylib:%s:allow\ndylib-sha256:%s:%s\ndylib-sha256:%s:%s\n",
+             g_a, dep, g_a, g_hex_a, dep, hex_dep);
+    load(text);
+    char a_and_dep[2 * PATH_MAX + 2];
+    snprintf(a_and_dep, sizeof(a_and_dep), "%s:%s", g_a, dep);
+    expect(a_and_dep);
+    unlink(dep);
+    unlink(junk);
+
+    assert(tweak_is_system_library_path("/usr/lib/libobjc.A.dylib"));
+    assert(tweak_is_system_library_path("/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit"));
+    assert(tweak_is_system_library_path("/usr/lib/swift/libswiftCore.dylib"));
+    assert(!tweak_is_system_library_path("/usr/local/lib/libx.dylib"));
+    assert(!tweak_is_system_library_path("@rpath/libswiftCore.dylib"));
+    assert(!tweak_is_system_library_path("@loader_path/libx.dylib"));
+    assert(!tweak_is_system_library_path("/usr/lib/../local/lib/libx.dylib"));
+    assert(!tweak_is_system_library_path("/Library/Frameworks/X.framework/X"));
+    assert(!tweak_is_system_library_path("libx.dylib"));
+  }
+
   /* A symlink is refused even when it points at an approved file. */
   assert(symlink(g_a, g_link) == 0);
   snprintf(text, sizeof(text), "dylib-approval:enforce\ndylib:%s:allow\ndylib-sha256:%s:%s\n", g_link, g_link, g_hex_a);
@@ -202,6 +285,6 @@ int main(void) {
   for (int t = 0; t < 2; t++) assert(pthread_create(&threads[t], NULL, run_job, &jobs[t]) == 0);
   for (int t = 0; t < 2; t++) assert(pthread_join(threads[t], NULL) == 0);
 
-  puts("approvals: audit, enforce, order, malformed lines, digest cache, unsafe paths passed");
+  puts("approvals: audit, enforce, order, malformed lines, digest cache, unsafe paths, linked libraries passed");
   return 0;
 }

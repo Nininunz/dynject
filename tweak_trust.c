@@ -4,6 +4,10 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <mach-o/fat.h>
+#include <mach-o/loader.h>
+#include <libkern/OSByteOrder.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/acl.h>
@@ -133,6 +137,136 @@ int tweak_hash_fd(int fd, const struct stat* before, unsigned char digest[32],
       before->st_ctimespec.tv_sec != after.st_ctimespec.tv_sec ||
       before->st_ctimespec.tv_nsec != after.st_ctimespec.tv_nsec) return 0;
   CC_SHA256_Final(digest, &ctx);
+  *reason = "ok";
+  return 1;
+}
+
+int tweak_is_system_library_path(const char* name) {
+  if (strncmp(name, "/System/Library/", 16) != 0 &&
+      strncmp(name, "/usr/lib/", 9) != 0) {
+    return 0;
+  }
+  /* no way back out of those folders */
+  return strstr(name, "/../") == NULL && strstr(name, "/./") == NULL &&
+         strstr(name, "//") == NULL;
+}
+
+#define MAX_LOAD_COMMAND_BYTES (4u * 1024 * 1024)
+#define MAX_FAT_SLICES 16
+
+/* One architecture's Mach-O at `base` in the file. 1: only system libraries;
+   0: `offender` names another one, or is empty with *reason set. */
+static int slice_links_only_system(int fd, off_t base, char* offender,
+                                   size_t offender_size, const char** reason) {
+  struct mach_header_64 header;
+  uint8_t* commands;
+  uint32_t offset = 0;
+  uint32_t i;
+  int ok = 1;
+
+  *reason = "not a 64-bit Mach-O library";
+  if (pread(fd, &header, sizeof(header), base) != (ssize_t)sizeof(header) ||
+      header.magic != MH_MAGIC_64 || header.sizeofcmds == 0 ||
+      header.sizeofcmds > MAX_LOAD_COMMAND_BYTES) {
+    return 0;
+  }
+  commands = malloc(header.sizeofcmds);
+  if (commands == NULL) return 0;
+  if (pread(fd, commands, header.sizeofcmds, base + (off_t)sizeof(header)) !=
+      (ssize_t)header.sizeofcmds) {
+    free(commands);
+    return 0;
+  }
+
+  *reason = "damaged load commands";
+  for (i = 0; i < header.ncmds && ok; i++) {
+    struct load_command command;
+
+    if (header.sizeofcmds - offset < sizeof(command)) { ok = 0; break; }
+    memcpy(&command, commands + offset, sizeof(command));
+    if (command.cmdsize < sizeof(command) ||
+        command.cmdsize > header.sizeofcmds - offset) {
+      ok = 0;
+      break;
+    }
+    switch (command.cmd) {
+      case LC_LOAD_DYLIB:
+      case LC_LOAD_WEAK_DYLIB:
+      case LC_REEXPORT_DYLIB:
+      case LC_LAZY_LOAD_DYLIB:
+      case LC_LOAD_UPWARD_DYLIB: {
+        struct dylib_command dylib;
+        const char* name;
+        uint32_t name_max;
+
+        if (command.cmdsize < sizeof(dylib)) { ok = 0; break; }
+        memcpy(&dylib, commands + offset, sizeof(dylib));
+        if (dylib.dylib.name.offset < sizeof(dylib) ||
+            dylib.dylib.name.offset >= command.cmdsize) {
+          ok = 0;
+          break;
+        }
+        name = (const char*)commands + offset + dylib.dylib.name.offset;
+        name_max = command.cmdsize - dylib.dylib.name.offset;
+        if (memchr(name, '\0', name_max) == NULL) { ok = 0; break; }
+        if (!tweak_is_system_library_path(name)) {
+          strlcpy(offender, name, offender_size);
+          *reason = "links a library outside the system";
+          ok = 0;
+        }
+        break;
+      }
+      default:
+        break;
+    }
+    offset += command.cmdsize;
+  }
+  free(commands);
+  if (ok) *reason = "ok";
+  return ok;
+}
+
+int tweak_links_only_system(int fd, char* offender, size_t offender_size,
+                            const char** reason) {
+  struct fat_header fat;
+  uint32_t magic;
+  uint32_t count;
+  uint32_t i;
+
+  if (offender_size > 0) offender[0] = '\0';
+  *reason = "not a Mach-O library";
+  if (pread(fd, &fat, sizeof(fat), 0) != (ssize_t)sizeof(fat)) return 0;
+  magic = OSSwapBigToHostInt32(fat.magic);
+  if (magic != FAT_MAGIC && magic != FAT_MAGIC_64) {
+    return slice_links_only_system(fd, 0, offender, offender_size, reason);
+  }
+
+  count = OSSwapBigToHostInt32(fat.nfat_arch);
+  if (count == 0 || count > MAX_FAT_SLICES) return 0;
+  for (i = 0; i < count; i++) {
+    off_t base;
+
+    if (magic == FAT_MAGIC) {
+      struct fat_arch arch;
+      if (pread(fd, &arch, sizeof(arch),
+                (off_t)sizeof(fat) + (off_t)i * (off_t)sizeof(arch)) !=
+          (ssize_t)sizeof(arch)) {
+        return 0;
+      }
+      base = (off_t)OSSwapBigToHostInt32(arch.offset);
+    } else {
+      struct fat_arch_64 arch;
+      if (pread(fd, &arch, sizeof(arch),
+                (off_t)sizeof(fat) + (off_t)i * (off_t)sizeof(arch)) !=
+          (ssize_t)sizeof(arch)) {
+        return 0;
+      }
+      base = (off_t)OSSwapBigToHostInt64(arch.offset);
+    }
+    if (!slice_links_only_system(fd, base, offender, offender_size, reason)) {
+      return 0;
+    }
+  }
   *reason = "ok";
   return 1;
 }
