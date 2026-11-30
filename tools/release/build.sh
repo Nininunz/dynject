@@ -4,9 +4,9 @@ set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-version= minimum= key= out=
+version= minimum= key= out= keychain=0
 usage() {
-    echo 'usage: build.sh --version SEMVER --min-workbench SEMVER --signing-key /absolute/private.key --out /absolute/new-directory' >&2
+    echo 'usage: build.sh --version SEMVER --min-workbench SEMVER (--keychain | --signing-key /absolute/private.key) --out /absolute/new-directory' >&2
     exit 2
 }
 while [ "$#" -gt 0 ]; do
@@ -15,16 +15,24 @@ while [ "$#" -gt 0 ]; do
         --version) version=${2-}; shift 2 ;;
         --min-workbench) minimum=${2-}; shift 2 ;;
         --signing-key) key=${2-}; shift 2 ;;
+        --keychain) keychain=1; shift ;;
         --out) out=${2-}; shift 2 ;;
         *) usage ;;
     esac
 done
-[ -n "$version" ] && [ -n "$minimum" ] && [ -n "$key" ] && [ -n "$out" ] || usage
-case "$key" in /*) ;; *) echo 'signing key path must be absolute' >&2; exit 1 ;; esac
+[ -n "$version" ] && [ -n "$minimum" ] && [ -n "$out" ] || usage
+if [ "$keychain" = 1 ]; then
+    [ -z "$key" ] || usage
+else
+    [ -n "$key" ] || usage
+fi
 case "$out" in /*) ;; *) echo 'output directory path must be absolute' >&2; exit 1 ;; esac
-key=$(realpath "$key")
-project=$(cd "$root/.." && pwd -P)
-case "$key" in "$project/dynject-fork"/*|"$project/dynject-upstream"/*|"$project/dynject-workbench"/*) echo 'signing key must be outside the project repositories' >&2; exit 1 ;; esac
+if [ "$keychain" = 0 ]; then
+    case "$key" in /*) ;; *) echo 'signing key path must be absolute' >&2; exit 1 ;; esac
+    key=$(realpath "$key")
+    project=$(cd "$root/.." && pwd -P)
+    case "$key" in "$project/dynject-fork"/*|"$project/dynject-upstream"/*|"$project/dynject-workbench"/*) echo 'signing key must be outside the project repositories' >&2; exit 1 ;; esac
+fi
 out_parent=$(dirname "$out")
 mkdir -p "$out_parent"
 out_parent=$(cd "$out_parent" && pwd)
@@ -60,6 +68,13 @@ if actual != expected:
     raise SystemExit('daemon entitlements differ from source')
 PY
 python3 "$here/package.py" "$version" "$minimum" "$build" "$commit" "$tmp/files" "$tmp/assets"
-CLANG_MODULE_CACHE_PATH="$tmp/clang-cache" SWIFT_MODULE_CACHE_PATH="$tmp/swift-cache" swift "$here/crypto.swift" sign "$key" "$tmp/assets/dynject-engine.json" "$tmp/assets/dynject-engine.json.sig"
+if [ "$keychain" = 1 ]; then
+    [ -f "$here/public.key" ] || { echo 'pinned release public key is missing' >&2; exit 1; }
+    CLANG_MODULE_CACHE_PATH="$tmp/clang-cache" SWIFT_MODULE_CACHE_PATH="$tmp/swift-cache" swift "$here/crypto.swift" keychain-public "$tmp/keychain-public.key"
+    cmp -s "$here/public.key" "$tmp/keychain-public.key" || { echo 'Keychain release key does not match pinned public key' >&2; exit 1; }
+    CLANG_MODULE_CACHE_PATH="$tmp/clang-cache" SWIFT_MODULE_CACHE_PATH="$tmp/swift-cache" swift "$here/crypto.swift" sign-keychain "$tmp/assets/dynject-engine.json" "$tmp/assets/dynject-engine.json.sig"
+else
+    CLANG_MODULE_CACHE_PATH="$tmp/clang-cache" SWIFT_MODULE_CACHE_PATH="$tmp/swift-cache" swift "$here/crypto.swift" sign "$key" "$tmp/assets/dynject-engine.json" "$tmp/assets/dynject-engine.json.sig"
+fi
 mv "$tmp/assets" "$out"
 echo "release assets ready: $out"

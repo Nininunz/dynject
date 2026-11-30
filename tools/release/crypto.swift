@@ -2,6 +2,28 @@
 import CryptoKit
 import Darwin
 import Foundation
+import Security
+
+let keychainService = "com.nininunz.dynject.engine.release.v1"
+let keychainAccount = "ed25519-private"
+
+func keychainQuery() -> [CFString: Any] {
+    [kSecClass: kSecClassGenericPassword,
+     kSecAttrService: keychainService,
+     kSecAttrAccount: keychainAccount]
+}
+
+func keychainPrivate() throws -> Curve25519.Signing.PrivateKey {
+    var query = keychainQuery()
+    query[kSecReturnData] = true
+    query[kSecMatchLimit] = kSecMatchLimitOne
+    var item: CFTypeRef?
+    let status = SecItemCopyMatching(query as CFDictionary, &item)
+    guard status == errSecSuccess, let raw = item as? Data, raw.count == 32 else {
+        try fail("cannot read release key from Keychain (OSStatus \(status))")
+    }
+    return try Curve25519.Signing.PrivateKey(rawRepresentation: raw)
+}
 
 enum ToolError: Error, CustomStringConvertible {
     case message(String)
@@ -56,6 +78,26 @@ func fingerprint(_ data: Data) -> String {
 func run() throws {
     let a = Array(CommandLine.arguments.dropFirst())
     switch a.first {
+    case "keychain-generate" where a.count == 2:
+        let key = Curve25519.Signing.PrivateKey()
+        var query = keychainQuery()
+        query[kSecValueData] = key.rawRepresentation
+        query[kSecAttrSynchronizable] = false
+        let status = SecItemAdd(query as CFDictionary, nil)
+        guard status == errSecSuccess else { try fail("could not create release key in Keychain (OSStatus \(status)); existing key is never replaced") }
+        try writeNew(a[1], data: key.publicKey.rawRepresentation, mode: 0o644)
+        print("Keychain release key created; public key sha256: \(fingerprint(key.publicKey.rawRepresentation))")
+    case "keychain-public" where a.count == 2:
+        let key = try keychainPrivate()
+        try writeNew(a[1], data: key.publicKey.rawRepresentation, mode: 0o644)
+        print("public key sha256: \(fingerprint(key.publicKey.rawRepresentation))")
+    case "sign-keychain" where a.count == 3:
+        let key = try keychainPrivate()
+        let message = try readRegular(a[1], maxBytes: 64 * 1024)
+        let signature = try key.signature(for: message)
+        guard key.publicKey.isValidSignature(signature, for: message) else { try fail("self-verification failed") }
+        try writeNew(a[2], data: signature, mode: 0o644)
+        print("public key sha256: \(fingerprint(key.publicKey.rawRepresentation))")
     case "generate" where a.count == 2:
         let dir = a[1]
         guard mkdir(dir, 0o700) == 0 else { try fail("key directory must not exist: \(dir)") }
@@ -81,7 +123,7 @@ func run() throws {
         guard key.isValidSignature(signature, for: message) else { try fail("signature verification failed") }
         print("signature verified; public key sha256: \(fingerprint(publicKey))")
     default:
-        try fail("usage: crypto.swift generate KEY_DIRECTORY | sign PRIVATE_KEY MANIFEST SIGNATURE | verify PUBLIC_KEY MANIFEST SIGNATURE")
+        try fail("usage: crypto.swift keychain-generate PUBLIC_KEY | keychain-public PUBLIC_KEY | sign-keychain MANIFEST SIGNATURE | generate TEST_KEY_DIRECTORY | sign PRIVATE_KEY MANIFEST SIGNATURE | verify PUBLIC_KEY MANIFEST SIGNATURE")
     }
 }
 
