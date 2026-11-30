@@ -1,6 +1,7 @@
 # local engine release builder
 
-status: asset builder for the proposed [v1 engine release contract](../../docs/engine-release-v1.md).
+status: asset builder for the implemented [v1 engine release contract](../../docs/engine-release-v1.md).
+the first signed `0.1.0-alpha.1` prerelease was published from these tools.
 it does not install an engine, create a tag, push a branch, or publish a GitHub
 release. the long-term signing key is an encrypted macOS login Keychain item
 (`com.nininunz.dynject.engine.release.v1`, account `ed25519-private`). it is

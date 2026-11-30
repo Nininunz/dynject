@@ -9,6 +9,12 @@ The current build has been tested in a disposable macOS 27.2.1 (26B131) Apple
 Silicon VM and on one Mac with that same build. Other macOS versions and machines
 have not been validated. Start with the [dedicated test VM](tools/vm/README.md).
 
+The first [signed engine prerelease](https://github.com/Nininunz/dynject/releases/tag/v0.1.0-alpha.1)
+supports only macOS build `26B131` on Apple Silicon. Workbench 0.1.18 provides
+the signed package review and installer; its fixed root helper needs a separate
+one-time manual trust bootstrap. See the
+[host installer guide](https://github.com/Nininunz/dynject-workbench/blob/v0.1.18/docs/engine-installer-host.md).
+
 ---
 
 ## How it works

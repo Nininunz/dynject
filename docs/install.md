@@ -26,8 +26,11 @@ changing it:
    launch. Check that amfid's hook has been removed. If any check fails, stop
    the new daemon, restore the backups, and verify the old engine starts.
 
-The repo currently has no general-purpose host upgrade script. Do not treat a
-successful build as authorization to install it on a daily-use Mac.
+The repo currently has no general-purpose host upgrade script. For the signed
+`0.1.0-alpha.1` package on macOS build `26B131`, Workbench 0.1.18 has a reviewed
+installer and rollback flow; see its
+[host installer guide](https://github.com/Nininunz/dynject-workbench/blob/v0.1.18/docs/engine-installer-host.md).
+Do not treat a successful build as authorization to install it on a daily-use Mac.
 
 The log is `/opt/dynject/log/dynjectd.log`. The launchd label is
 `com.dynject.dynjectd`.
