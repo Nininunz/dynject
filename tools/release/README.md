@@ -17,6 +17,21 @@ before signing. the Keychain may request approval to read the item. arrange an
 encrypted backup of the login Keychain before publishing: losing the private
 key would require a Workbench release to rotate trust.
 
+back up the release key from a local Terminal with `./tools/release/backup-key.sh`.
+it writes a new 0600 encrypted file to
+`~/Documents/dynject-engine-release-key-v1.dykey`; an optional absolute path
+argument chooses a different destination outside the repos. it prompts twice
+for a 16–256-byte UTF-8 passphrase without echo or a shell argument, then
+reopens and decrypts the written file to verify its public-key fingerprint.
+`./tools/release/verify-key-backup.sh` checks it again, including after copying
+it to another location (pass the copied file's absolute path);
+`restore-keychain` is a recovery command that refuses to replace an existing
+Keychain item. the backup format is `DYKEY1\n`, 16-byte random salt, 4-byte
+big-endian iteration count (600,000), then CryptoKit AES-256-GCM combined data.
+the key is derived with PBKDF2-HMAC-SHA256. the passphrase is required for
+recovery; keep it separate from the file. a backup on the same Mac does not
+protect against losing the Mac, so copy it to another trusted location.
+
 ```sh
 swift tools/release/crypto.swift generate /private/tmp/dynject-test-release-key
 ./tools/release/build.sh \
@@ -36,6 +51,12 @@ three assets: the signed manifest, detached signature, and the fixed-layout zip.
 it derives the exact macOS build from the build host and refuses an existing
 output directory or local release tag. the package contains no live config or
 installed tweaks; the example config is for a fresh installation only.
+
+`./tools/release/stage-review.sh 0.1.0-alpha.1 0.1.17 /private/tmp/dynject-stage-v1`
+repeats a local Keychain-signed build, runs Workbench's producer integration
+test and read-only plan, and saves asset hashes and the plan in `review.txt`.
+the output directory must be new. this is a review artifact, not a release;
+delete it after review so a test package cannot be mistaken for published assets.
 
 the signing key's public half is pinned in Workbench. this builder does not
 establish trust in its own output by itself.
