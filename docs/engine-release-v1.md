@@ -1,8 +1,8 @@
 # engine release contract v1 (proposed)
 
-status: contract only. no engine release package or updater implements this yet.
-the release producer and workbench must implement the same rules before either
-offers an engine update. this format is for the first-party engine at
+status: the local release-asset builder implements the producer side; no
+workbench updater implements this contract yet. the producer and workbench must
+implement the same rules before either offers an engine update. this format is for the first-party engine at
 `Nininunz/dynject`; it is not a tweak repository format.
 
 ## release assets
