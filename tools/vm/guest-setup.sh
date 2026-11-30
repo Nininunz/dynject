@@ -25,16 +25,17 @@ for dir in /opt/dynject/bin /opt/dynject/etc /opt/dynject/lib/tweaks /opt/dynjec
 done
 install -o root -g wheel -m 755 "$bundle/dynjectd.new" /opt/dynject/bin/dynjectd
 install -o root -g wheel -m 755 "$bundle/dynject_loader.new" /opt/dynject/bin/dynject_loader
-install -o root -g wheel -m 755 "$bundle/libVMTestA.dylib" /opt/dynject/lib/tweaks/libVMTestA.dylib
+install -o root -g wheel -m 755 "$bundle/amfid_state" /opt/dynject/bin/amfid_state
+install -o root -g wheel -m 755 "$bundle/libDynjectBaseline.dylib" /opt/dynject/lib/tweaks/libDynjectBaseline.dylib
 install -o root -g wheel -m 644 "$bundle/com.dynject.dynjectd.plist" /Library/LaunchDaemons/com.dynject.dynjectd.plist
-baseline_sha=$(shasum -a 256 /opt/dynject/lib/tweaks/libVMTestA.dylib | awk '{print $1}')
+baseline_sha=$(shasum -a 256 /opt/dynject/lib/tweaks/libDynjectBaseline.dylib | awk '{print $1}')
 cat > /opt/dynject/etc/dynjectd.conf <<CONF
 # clean test baseline: the sole configured tweak is denied everywhere.
 ui_apps:no
 skip_helpers:yes
 dylib-approval:enforce
-dylib:/opt/dynject/lib/tweaks/libVMTestA.dylib:deny
-dylib-sha256:/opt/dynject/lib/tweaks/libVMTestA.dylib:$baseline_sha
+dylib:/opt/dynject/lib/tweaks/libDynjectBaseline.dylib:deny
+dylib-sha256:/opt/dynject/lib/tweaks/libDynjectBaseline.dylib:$baseline_sha
 CONF
 chown root:wheel /opt/dynject/etc/dynjectd.conf
 chmod 644 /opt/dynject/etc/dynjectd.conf

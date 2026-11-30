@@ -1,7 +1,13 @@
-# dynject
+# dynject (custom engine)
 
-Dylib injection daemon for macOS arm64e. Loads tweak dylibs into applications
-at launch, before any app code runs.
+This is an experimental fork of [ut0mt8/dynject](https://github.com/ut0mt8/dynject),
+a dylib injection daemon for macOS arm64e. It loads tweak dylibs into applications
+at launch, before app code runs. The fork adds launch and config hardening,
+SHA-256 approvals for tweaks, and support for app paths on a macOS cryptex.
+
+The current build has been tested in a disposable macOS 27.2.1 (26B131) Apple
+Silicon VM and on one Mac with that same build. Other macOS versions and machines
+have not been validated. Start with the [dedicated test VM](tools/vm/README.md).
 
 ---
 
@@ -18,13 +24,21 @@ entitlements (`com.apple.developer.endpoint-security.client`,
 
 ---
 
-## Install
+## Build and test
 
 ```bash
 make
-sudo make install
-sudo make load
+make test
 ```
+
+The `make install` target is a low-level first-install command: it refuses to
+overwrite an existing engine and has no automatic rollback. Do not use it as
+an upgrade procedure on a working Mac. A host upgrade needs a tested
+binary bundle, checksums of both old and new files, a verified backup, and a
+rollback plan. See [installation and recovery](docs/install.md).
+
+The VM setup script builds this checkout and creates a denied-by-default test
+configuration. It does not install anything on the host Mac.
 
 ---
 
@@ -39,8 +53,7 @@ sudo make load
 │   └── dynjectd.conf      — configuration
 ├── lib/
 │   └── tweaks/            — drop .dylib tweak files here
-└── var/
-    └── log/               — logs
+└── log/                   — logs
 ```
 
 ---
@@ -59,6 +72,9 @@ sudo make load
 # dylib:path:allow          inject into all matched processes (default)
 # dylib:path:deny           inject into no processes unless overridden
 # dylib:path                shorthand for dylib:path:allow
+#
+# dylib-approval:enforce    refuse unapproved tweaks
+# dylib-sha256:path:digest  approve one exact dylib file (64 hex characters)
 #
 # dylib-override:path:allow:bundle_pattern   inject for matching bundle IDs
 # dylib-override:path:deny:bundle_pattern    skip for matching bundle IDs
@@ -110,7 +126,19 @@ ui_apps:yes
 # Skip GPU/Renderer/Plugin sub-processes.
 skip_helpers:yes
 
+# Switch to enforce only after adding one digest for each configured dylib.
+# dylib-approval:enforce
+# dylib-sha256:/opt/dynject/lib/tweaks/libMyTweak.dylib:<sha256>
+
 ```
+
+The default approval mode is `audit`: unapproved tweaks are logged and still
+injected. `enforce` skips them. An approval is valid only when the file's SHA-256
+matches, its path is root-controlled without symlinks or writable ACL entries,
+and every linked library is under `/System/Library/` or `/usr/lib/`. A library
+loaded later by the tweak itself is outside this check. See
+[`dynjectd.conf.example`](dynjectd.conf.example) for the full grammar and
+[security notes](SECURITY.md) for the limits.
 
 ---
 
@@ -150,8 +178,17 @@ sudo /opt/dynject/bin/dynject_loader -v
 
 ## Requirements
 
-- macOS Tahoe+ arm64e
-- SIP relaxed (`csrutil enable --without fs --without debug`)
+- Apple Silicon with arm64e support; tested on macOS 27.2.1 (26B131)
+- Xcode command-line build tools
+- A disposable macOS VM for the documented test workflow
+- Filesystem and debugging SIP protections disabled inside that VM for the
+  engine test; the VM setup checks this state but cannot make the Recovery
+  change for you
+- Library validation disabled inside that VM for injection tests; the setup
+  script applies this guest-only setting
+
+These settings weaken the guest. Do not copy them to your host just to try the
+project. The project does not use a kernel or system extension.
 
 ---
 

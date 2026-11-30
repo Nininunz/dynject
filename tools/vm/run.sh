@@ -30,13 +30,6 @@ cleanup() {
 trap cleanup EXIT
 mkdir "$stage/package"
 cp -R "$package"/. "$stage/package/"
-# the older fixture package names its original vm. adapt only the private copy.
-if grep -F 'Admins-Virtual-Machine.local' "$stage/package/run.sh" >/dev/null; then
-    sed -i '' 's/Admins-Virtual-Machine.local/Dynject-Test.local/g' "$stage/package/run.sh"
-    (cd "$stage/package" && shasum -a 256 run.sh) > "$stage/run.sha"
-    grep -v '  run.sh$' "$stage/package/SHA256SUMS" > "$stage/checksums"
-    cat "$stage/run.sha" "$stage/checksums" > "$stage/package/SHA256SUMS"
-fi
 (cd "$stage/package" && shasum -a 256 -s -c SHA256SUMS)
 
 "$utm" snapshot restore "$vm" --snapshot "$snapshot"

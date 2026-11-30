@@ -3,18 +3,15 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-project=$(cd "$here/../.." && pwd)
-source_bundle=${1:-"$project/../notes/vm-test-2026-11-26-custom-engine-3-staged"}
 utm=/Applications/UTM.app/Contents/MacOS/utmctl
 vm='Dynject Test'
 local_dir="$here/.local"
 key="$local_dir/id_ed25519"
 known_hosts="$local_dir/known_hosts"
-guest_bundle=/Users/test/dynject-setup
+guest_bundle=/Users/test/dynject-setup-$(date +%s)
 
 [ -x "$utm" ] || { echo 'UTM is missing' >&2; exit 1; }
-[ -f "$source_bundle/SHA256SUMS" ] || { echo 'test package is missing' >&2; exit 1; }
-(cd "$source_bundle" && shasum -a 256 -s -c SHA256SUMS)
+[ "$(uname -m)" = arm64 ] || { echo 'an Apple Silicon host is required' >&2; exit 1; }
 mkdir -p "$local_dir"
 chmod 700 "$local_dir"
 if [ ! -f "$key" ]; then
@@ -44,12 +41,11 @@ nc -G 2 -z "$ip" 22 >/dev/null 2>&1 || { echo 'guest ssh unavailable' >&2; exit 
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-cp -R "$source_bundle"/. "$stage"/
-cp "$project/com.dynject.dynjectd.plist" "$here/guest-setup.sh" "$key.pub" "$stage"/
+"$here/build-baseline.sh" "$stage" "$key.pub"
 scp -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$known_hosts" -i "$key" -r "$stage" "test@$ip:$guest_bundle"
 ssh -tt -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$known_hosts" -i "$key" "test@$ip" "sudo /bin/sh '$guest_bundle/guest-setup.sh' '$guest_bundle'"
 ssh_opts=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -i "$key")
-state=$(ssh "${ssh_opts[@]}" "test@$ip" "sudo -n '$guest_bundle/amfid_tool' state")
+state=$(ssh "${ssh_opts[@]}" "test@$ip" 'sudo -n /opt/dynject/bin/amfid_state')
 [ "$state" = ORIGINAL ] || { echo "amfid is $state, expected ORIGINAL" >&2; exit 1; }
 ssh "${ssh_opts[@]}" "test@$ip" 'test "$(sudo -n pgrep -x dynjectd | wc -l | tr -d " ")" = 1 && defaults read /Library/Preferences/com.apple.security.libraryvalidation.plist DisableLibraryValidation | grep -qx 1'
 echo 'verified one running daemon, original amfid entry, and guest library validation setting.'

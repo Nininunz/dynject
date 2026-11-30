@@ -52,6 +52,11 @@ $(BINARY_LOADER): $(SOURCE_LOADER) log.c log.h | $(BUILD_DIR)
 	@echo "[+] $(BINARY_LOADER)"
 
 install: all
+	@if [ -e "$(PREFIX)/bin/dynjectd" ] || [ -e "$(PREFIX)/bin/dynject_loader" ] || [ -e "$(LAUNCH_DAEMONS)/$(PLIST)" ]; then \
+		echo "[install] existing dynject installation found; refusing to overwrite it" >&2; \
+		echo "[install] prepare a backed-up upgrade for this Mac instead (docs/install.md)" >&2; \
+		exit 1; \
+	fi
 	@echo "[install] creating $(PREFIX)/{bin,etc,lib/tweaks,log}"
 	install -d $(PREFIX)/bin
 	install -d $(PREFIX)/etc
