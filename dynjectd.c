@@ -1834,6 +1834,7 @@ static void warm_digest_cache(void) {
 }
 
 #define XPCPROXY_PATH "/usr/libexec/xpcproxy"
+#define DYNJECT_FAULT_AFTER_ARM "/opt/dynject/etc/fault-after-arm"
 
 /* The system kills a client that hasn't answered an exec by the message's
  * deadline, and every exec it was asked about waits until then. So the
@@ -2038,6 +2039,16 @@ static void handle_auth_exec(es_client_t* client, const es_message_t* message) {
   }
 
   es_respond_auth_result(client, message, ES_AUTH_RESULT_ALLOW, false);
+
+#ifdef DYNJECT_FAULT_POINTS
+  /* Test builds only (tools/vm/faults): the daemon dies right after it armed
+   * a launch and answered, before the breakpoint can be hit. */
+  if (access(DYNJECT_FAULT_AFTER_ARM, F_OK) == 0) {
+    unlink(DYNJECT_FAULT_AFTER_ARM);
+    LOG("FAULT exiting after arming %s", service_log);
+    _exit(70);
+  }
+#endif
 }
 
 #define STOP_WAIT_MS 2500

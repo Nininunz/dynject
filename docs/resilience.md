@@ -207,7 +207,7 @@ plist stays byte for byte what the contract and workbench's verifier expect.
 |---|---|---|---|
 | e5a | done: only xpcproxy execs reach the daemon; deadline check in the callback | engine | small |
 | e5b | done: digests checked at start; a 2 s budget for the decision, on a worker; `SKIP (decision took too long)` | engine | medium |
-| e5c | a test build with a fault point after arming, to stage the one case not yet seen (the daemon dies between arming and the hit) | engine, vm tooling | small |
+| e5c | done: a test build with a fault point after arming. the armed launch is lost, like a held one | engine, vm tooling | small |
 | e5d | workbench: why the engine stopped, "nothing to inject", refresh while visible | workbench | small to medium |
 
 tests: unit tests for the deadline arithmetic and the abandoned-worker rule.

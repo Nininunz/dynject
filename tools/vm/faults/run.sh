@@ -298,6 +298,28 @@ save_log case-5
 note 'case 7: one loader run after case 5'
 recovered case-5
 
+# ── 2: the daemon dies after arming, before the breakpoint is hit ─────
+note 'case 2: daemon exits right after arming a launch (test build with a fault point)'
+quit_apps
+install -o root -g wheel -m 755 $here/dynjectd.fault /opt/dynject/bin/dynjectd || fail 'fault build missing from the package'
+start_engine || fail 'engine did not start (2)'
+mark_log
+touch /opt/dynject/etc/fault-after-arm
+t0=$EPOCHREALTIME
+launch TextEdit
+dgone=never
+for i in {1..100}; do kill -0 $dpid 2>/dev/null || { dgone=$(since $t0); break }; nap 10; done
+wait_app TextEdit 15
+save_log case-2
+note "  daemon gone after: $dgone s; log: $(grep -F FAULT $results/case-2-daemon.log | tail -1 | cut -c12-)"
+note "  TextEdit running 15 s later: $took"
+[[ $took != never ]] && { has_baseline TextEdit && note '  with baseline dylib: yes' || note '  with baseline dylib: no' }
+note "  xpcproxy crash reports so far: $(find /Library/Logs/DiagnosticReports /Users/test/Library/Logs/DiagnosticReports -name 'xpcproxy*' -newer $results/.start 2>/dev/null | wc -l | tr -d ' ')"
+rm -f /opt/dynject/etc/fault-after-arm
+install -o root -g wheel -m 755 $here/dynjectd.new /opt/dynject/bin/dynjectd
+note 'case 7: one loader run after case 2'
+recovered case-2
+
 # ── d: what the system allows, and the daemon's own deadline check ────
 note 'case d: the time the system gives the daemon per message'
 allow=($(grep -Eo '[0-9]+ ms to answer' $dlog | awk '{print $1}' | sort -n))
