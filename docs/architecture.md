@@ -475,10 +475,15 @@ without an approval, each hashed before it is skipped.
 | 6 | a launch with no daemon running | the app opened in 0.13 s, without the test dylib. [seen] |
 | 7 | one loader run after each of 1, 3, 4, 5 | one daemon, amfid's entry original, and the next launch had the test dylib loaded. each of those first launches was held about 4.5 s, because the digest cache starts empty. [seen] |
 
-not staged: case 2, the daemon dying after it armed a breakpoint and before
-the breakpoint is hit. that gap is a few milliseconds and can't be hit from
-outside. it needs a test build of the daemon with a fault point. case 3
-suggests the launch dies the same way, but that is a guess.
+case 2, the daemon dying after it armed a breakpoint and before the
+breakpoint is hit, can't be staged from outside: the gap is a few
+milliseconds. it was staged later with a test build of the daemon that has a
+fault point compiled in (`-DDYNJECT_FAULT_POINTS`, built only by
+`tools/vm/faults/build.sh` and installed only in the guest). result folder
+`20261204-055740`: the daemon exited 0.11 s after the launch began, the armed
+process died with `EXC_BREAKPOINT` (SIGTRAP) and a crash report for
+`xpcproxy`, the app did not open in the next 15 s, and one loader run
+restored injection. so it is the same outcome as case 3. [seen]
 
 the table is the engine before the daemon narrowed its events. with that
 change (result folder `20261204-052414`) cases a, 3, 5, 6 and 7 came out the
@@ -511,8 +516,8 @@ what this settles:
   limits it (finding 6 in section 8). 7.75 gib took about 4 seconds here.
   [seen]
 
-what it does not settle: case 2, a daemon that crashes by itself in the
-middle of a write to the target, and anything on another macos build.
+what it does not settle: a daemon that crashes by itself in the middle of a
+write to the target, and anything on another macos build.
 
 to repeat it: `./tools/vm/faults/build.sh <dir>` then
 `./tools/vm/run.sh <dir>`. the runner ends the guest test after

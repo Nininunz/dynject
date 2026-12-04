@@ -14,9 +14,15 @@ cp "$here/run.sh" "$out/run.sh"
 # whatever the snapshot was made with.
 make -C "$project" all >/dev/null
 cp "$project/build/dynjectd" "$out/dynjectd.new"
+# the same daemon with its fault point compiled in, for the one case that
+# can't be staged from outside. it is never installed anywhere but the guest.
+clang -Wall -Wextra -arch arm64e -fblocks -isysroot "$(xcrun --sdk macosx --show-sdk-path)" \
+    -lEndpointSecurity -lbsm -framework CoreFoundation -DDYNJECT_FAULT_POINTS \
+    -o "$out/dynjectd.fault" "$project/dynjectd.c" "$project/log.c" "$project/tweak_trust.c"
+codesign -f -s - --entitlements "$project/dynjectd.entitlements" "$out/dynjectd.fault"
 clang -dynamiclib -arch arm64e -o "$out/libDynjectBaseline.dylib" "$here/../baseline.c"
 codesign -f -s - "$out/libDynjectBaseline.dylib"
 clang -arch arm64e -lobjc -o "$out/amfid_state" "$here/../amfid-state.c" "$project/amfid_stub.s" "$project/log.c"
 codesign -f -s - "$out/amfid_state"
-(cd "$out" && shasum -a 256 run.sh libDynjectBaseline.dylib amfid_state dynjectd.new > SHA256SUMS)
+(cd "$out" && shasum -a 256 run.sh libDynjectBaseline.dylib amfid_state dynjectd.new dynjectd.fault > SHA256SUMS)
 echo "package: $out"
