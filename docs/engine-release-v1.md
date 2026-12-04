@@ -134,5 +134,6 @@ checked and never claim that a successful check proves the engine is current.
 if automatic unattended updates or third-party engine sources are introduced,
 review [TUF's freshness and key-rotation model](https://theupdateframework.io/docs/metadata/) first.
 the v1 key cannot be revoked remotely: revocation or rotation requires a new
-Workbench release. the signature does not protect against a compromised
+Workbench release. the emergency procedure is in
+[key-compromise.md](key-compromise.md). the signature does not protect against a compromised
 Workbench build or a user who intentionally approves a different root helper.
