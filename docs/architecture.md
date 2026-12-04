@@ -76,8 +76,10 @@ what follows from this, all [code]:
 in order, all [code]:
 
 1. `config_set_defaults`, then the arguments, then `config_load` on the given
-   path or `/opt/dynject/etc/dynjectd.conf`. the file is opened by name with
-   `fopen`. a missing file is the same as an empty one.
+   path or `/opt/dynject/etc/dynjectd.conf`. the file is opened through
+   `tweak_open_trusted` and parsed from that same descriptor. if the path
+   fails the check it is read by name instead, and the daemon remembers that
+   and why. a missing file is the same as an empty one.
 2. not root: exit 1. no `dylib` line: exit 1 ("no dylibs configured"). so an
    empty or missing config means no daemon at all, not a daemon that injects
    nothing.
@@ -85,10 +87,9 @@ in order, all [code]:
    daemon's own process and keeps the two addresses.
 4. the log is opened. everything before this point went to stderr, which is
    the job's `dynjectd.error.log`.
-5. the config path is opened a second time through `tweak_open_trusted`. if
-   that fails: with `dylib-approval:enforce` the daemon exits, with `audit` it
-   logs a line and goes on. this check is separate from the read in step 1.
-   the file that was read is not provably the file that was checked.
+5. if the config was not read through the checked open: with
+   `dylib-approval:enforce` the daemon exits, with `audit` it logs a line and
+   goes on. the file that was checked is the file that was parsed.
 6. it logs each dylib and the approval summary.
 7. `warm_digest_cache`: the approval check runs once for every configured
    dylib, and a log line says how long it took. nothing is intercepted until
@@ -242,7 +243,7 @@ this list is what e1 (splitting policy out) is designed from.
 | function | note |
 |---|---|
 | `config_set_defaults` | clears everything, `ui_apps` and `skip_helpers` on |
-| `config_load` | the line grammar. reads the file itself |
+| `config_load` | the line grammar. opens and reads the file itself, and writes `g_config_trusted` |
 | `config_set_bool` | yes/no words |
 | `config_attach_overrides` | matches `dylib-override` lines to dylibs by path |
 | `config_attach_approvals` | matches `dylib-sha256` lines to dylibs by path |
@@ -305,6 +306,7 @@ strings. none touches a file or another process.
 |---|---|---|---|
 | `g_config` | `config_set_defaults`, `config_load`, the two attach functions. all in `main` before the client exists | the callback and every handler thread | none. safe only because nothing writes after start |
 | `g_config_warnings`, `g_config_warning_count` | `config_warn`, `config_set_defaults` | `main` | none needed, single thread |
+| `g_config_trusted`, `g_config_untrusted_reason` | `config_load`, `config_set_defaults` | `main` | none needed, single thread |
 | `g_posix_spawn_addr`, `g_execve_addr` | `find_intercept_addresses`, in `main` | `set_hw_bps`, `xpc_handler_thread` | none. written once |
 | `g_digest_cache` | `dylib_approval`, `approval_state_changed` | the same | `g_digest_lock` |
 | `g_digest_computations` | `dylib_approval` | tests | `g_digest_lock` |
@@ -337,7 +339,7 @@ all [code].
 | `CFBundleIdentifier` | a file inside the app, which the app's author or anyone who can write the bundle controls | the second per-dylib policy check | size limit, no symlink on the last component, ascii only |
 | the environment (x5) | xpcproxy's memory | merged and rewritten | entry and length limits. unreadable means skip |
 | exception messages | anyone holding a send right to the port, which the target can obtain | starts the decision | shape and kernel audit token. a forged message costs that launch its tweaks, nothing more |
-| the config file | the file system | everything | ownership check at start, but separate from the read (section 2, step 5). only fatal under `enforce` |
+| the config file | the file system | everything | read through the same checked open as the dylibs (section 2). a failed check is only fatal under `enforce` |
 | dylib paths | the config | given to dyld | `tweak_open_trusted`, digest, linked libraries. under `audit` a failing dylib is still used |
 | the dylib's bytes at load time | the file system, later | loaded by dyld | nothing but the ownership rules. the check and the load are not atomic |
 | amfid's memory (loader) | amfid | patched | compared with the loader's own copy of the method |
@@ -391,19 +393,19 @@ still open, from the handoff's own list of limits:
 
 found while writing this note. none is fixed here:
 
-1. the config is read by name and checked for ownership afterwards, as two
-   opens (section 2). under `audit` a config that fails the check is still
-   used.
-2. the bundle identifier is logged as read in the "label and app identifier
-   disagree" line. it is ascii but may hold a newline, so a crafted
-   `Info.plist` can start a false log line. the label and the app name are
-   cleaned; this one is not.
+1. the config was read by name and checked for ownership afterwards, as two
+   opens. fixed since: one checked open is used for both. under `audit` a
+   config that fails the check is still used, which is what audit means.
+2. the bundle identifier was logged as read in the "label and app identifier
+   disagree" line, so a crafted `Info.plist` with a line break could start a
+   false log line. fixed since: it is cleaned like the label.
 3. `path_is_ui_app` compares unresolved text (section 7). the result is that
    a program can get itself treated as an app. it gains tweaks in its own
    process, so the harm is small, but the rule is not what it looks like.
-4. lines the parser drops without a word: a line with no colon, an unknown
-   key, a `dylib-override` with fewer than three fields. a `dylib-sha256`
-   line past the 64th is counted as malformed.
+4. lines the parser dropped without a word: a line with no colon, an unknown
+   key, a `dylib-override` with fewer than three fields, a `dylib-sha256`
+   line past the 64th. fixed since: each is reported at start as a
+   `config:` line.
 5. `set_hw_bps` does not check `thread_set_state`. if arming fails, the
    launch waits the full 10 seconds for nothing and logs a timeout.
 6. nothing bounded the time a process is held after its breakpoint (3b).
