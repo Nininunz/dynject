@@ -22,7 +22,7 @@ clang -Wall -Wextra -arch arm64e -fblocks -isysroot "$(xcrun --sdk macosx --show
 codesign -f -s - --entitlements "$project/dynjectd.entitlements" "$out/dynjectd.fault"
 clang -dynamiclib -arch arm64e -o "$out/libDynjectBaseline.dylib" "$here/../baseline.c"
 codesign -f -s - "$out/libDynjectBaseline.dylib"
-clang -arch arm64e -lobjc -o "$out/amfid_state" "$here/../amfid-state.c" "$project/amfid_stub.s" "$project/log.c"
+clang -arch arm64e -lobjc -o "$out/amfid_state" "$here/../amfid-state.c" "$project/amfid_stub.s" "$project/log.c" "$project/build_gate.c" "$project/tweak_trust.c"
 codesign -f -s - "$out/amfid_state"
 (cd "$out" && shasum -a 256 run.sh libDynjectBaseline.dylib amfid_state dynjectd.new dynjectd.fault > SHA256SUMS)
 echo "package: $out"

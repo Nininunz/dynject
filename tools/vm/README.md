@@ -29,6 +29,12 @@ nothing here installs an engine on the host mac.
 
 ## test runs
 
+packages in this folder: `smoke` (a denied dylib stays out), `faults` (what a
+launch does when the daemon freezes or dies) and `build-gate` (the loader on a
+macos build it was not tested on). the last two have a `build.sh` that makes
+the package from this checkout: `./tools/vm/build-gate/build.sh <dir>`, then
+`./tools/vm/run.sh <dir>`.
+
 `./tools/vm/run.sh /path/to/test-package` restores the clean snapshot, starts
 the guest without saving changes, checks the package checksums, uploads it,
 runs its `run.sh` as root, copies its results into `tools/vm/.local/results/`,
