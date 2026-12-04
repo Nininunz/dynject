@@ -657,6 +657,16 @@ int main(void) {
   g_config.dylibs[1].overrides[0].allow = 1;
   g_config.dylibs[1].override_count = 1;
 
+  /* the auth reply: go on only with more than the margin left */
+  assert(auth_time_left(2000, 500, 1000));
+  assert(!auth_time_left(2000, 1000, 1000)); /* exactly the margin: stop */
+  assert(!auth_time_left(2000, 1500, 1000));
+  assert(!auth_time_left(2000, 2000, 1000)); /* at the deadline */
+  assert(!auth_time_left(2000, 9000, 1000)); /* past it: no wrap-around */
+  assert(!auth_time_left(0, 0, 0));
+  assert(ms_to_ticks(0) == 0);
+  assert(ms_to_ticks(1000) > 0 && ms_to_ticks(2000) == 2 * ms_to_ticks(1000));
+
   assert(envp_pointer_count(511, 0, 513) == 513);
   assert(envp_pointer_count(511, 1, 513) == 512);
   assert(envp_pointer_count(512, 0, 513) == 0);

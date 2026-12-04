@@ -32,6 +32,8 @@ touch $results/.start
 # snapshot that lacks them still works.
 install -o root -g wheel -m 755 $here/libDynjectBaseline.dylib $base || fail 'baseline dylib missing from the package'
 install -o root -g wheel -m 755 $here/amfid_state /opt/dynject/bin/amfid_state || fail 'amfid_state missing from the package'
+install -o root -g wheel -m 755 $here/dynjectd.new /opt/dynject/bin/dynjectd || fail 'daemon missing from the package'
+note "daemon under test: sha256 $(shasum -a 256 /opt/dynject/bin/dynjectd | cut -c1-16)"
 
 # a config that makes the decision slow: the baseline dylib is allowed and
 # approved, and 31 large files without an approval are hashed before each is
@@ -96,6 +98,13 @@ probe() {
     local t0=$EPOCHREALTIME
     ( /usr/bin/true; print -r -- "$? $(since $t0)" > $1 ) &
 }
+# an app launch, timed the same way: until the app's process exists.
+probe_app() {
+    local t0=$EPOCHREALTIME
+    ( launchctl asuser 501 sudo -u test open -g -a $2 >/dev/null 2>&1
+      while ! pgrep -x $2 >/dev/null; do zselect -t 10; done
+      print -r -- "$(since $t0)" > $1 ) &
+}
 
 # ── a: a normal launch with the slow config ───────────────────────────
 note 'case a: a normal launch, slow decision'
@@ -109,6 +118,7 @@ note "  TextEdit process appeared after $took s (0.7 s already waited)"
 nap 150
 has_baseline TextEdit && note '  baseline dylib loaded: yes' || note '  baseline dylib loaded: no'
 save_log case-a
+note "  start line: $(grep -F 'events:' $dlog | tail -1)"
 note "  log: $(grep -c 'not approved' $results/case-a-daemon.log) skips, match line: $(grep -F MATCH $results/case-a-daemon.log | tail -1)"
 
 # ── 3: the daemon is killed with a launch held ────────────────────────
@@ -169,6 +179,8 @@ rm -f $results/probe-4.txt
 kill -STOP $dpid
 t0=$EPOCHREALTIME
 probe $results/probe-4.txt
+rm -f $results/probe-4-app.txt
+probe_app $results/probe-4-app.txt Calculator
 dgone=; pdone=
 for i in {1..300}; do
     [[ -z $dgone ]] && ! kill -0 $dpid 2>/dev/null && dgone=$(since $t0)
@@ -178,6 +190,8 @@ for i in {1..300}; do
 done
 note "  frozen daemon gone by itself after: ${dgone:-not within 150 s}"
 note "  a program started during the freeze finished after: ${pdone:-not within 150 s} (status and own time: $(<$results/probe-4.txt 2>/dev/null))"
+nap 100
+note "  an app launched during the freeze had a process after: $(<$results/probe-4-app.txt 2>/dev/null) s"
 if [[ -z $dgone ]]; then kill -KILL $dpid; note '  daemon killed by the test'; nap 200; fi
 save_log case-4
 note 'case 7: one loader run after case 4'
