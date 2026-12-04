@@ -75,12 +75,18 @@ both are built (e5a). seen in the vm on 2026-12-04, result folder
   was 15 s before. [seen]
 - an app launched during the freeze still waited, until the system killed
   the daemon, and then opened. [seen]
-- the system killed the frozen daemon after 3.6 s in this run, not 15. the
-  kill reason was the same missed deadline. why the deadline was shorter for
-  that message is not known. in the run with a launch held it was 28 s.
-  the wait before the system steps in is not a fixed number. [seen]
-- the deadline check was not reached in the run. it is covered by unit tests
-  only.
+- the system gives the daemon 3.5 s for an exec of xpcproxy: 96 messages in
+  one run, every one between 3498 and 3499 ms (the daemon logs this in
+  verbose mode). an ordinary exec gets about 15 s, which is where the earlier
+  number came from. so a frozen daemon now delays a service launch by 3.5 s
+  at most before the system removes it. result folder `20261204-052956`. [seen]
+- the system only notices a frozen daemon when the next xpcproxy exec comes.
+  with a launch held and nothing else starting, that took 16 to 33 s across
+  runs. nothing is stalled in that time except the held launch. [seen]
+- the deadline check, staged: daemon frozen for 2990 ms of the 3499, then
+  let go. it logged `SKIP (deadline, 532 ms left)`, the app opened at once
+  without the test dylib, and the daemon stayed up. [seen]
+- the margin is 1 s of those 3.5 s.
 
 not used, but new in the macos 27 sdk and worth knowing:
 `es_set_deadline_max_milliseconds` lowers the deadline for a client, and
@@ -190,7 +196,10 @@ SIGTERM during a held launch loses nothing. vm only, never the host.
 
 ## 10. open
 
-- why the system's deadline differed so much between runs (section 3).
+- the 3.5 s allowance is this build's. the margin is a fixed second, so a
+  build that allows less than about 1.5 s would skip every launch. the daemon
+  would say so in its log (`SKIP (deadline, ...)`), and s3's check after an
+  update would catch it.
 - whether 2 seconds is the right budget. it is chosen to sit under the stop
   wait. the live log's launch times after e5b will say whether it is ever
   reached.

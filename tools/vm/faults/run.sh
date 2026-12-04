@@ -53,6 +53,20 @@ sha=$(shasum -a 256 $base | awk '{print $1}')
 } > $conf
 chown root:wheel $conf; chmod 644 $conf
 
+# verbose, in the guest only: the daemon then logs how long the system gives
+# it for each message. the job has to be loaded again to pick the change up.
+plist=/Library/LaunchDaemons/com.dynject.dynjectd.plist
+if ! grep -Fq '<string>-v</string>' $plist; then
+    sed -i '' 's|<string>/opt/dynject/bin/dynject_loader</string>|&\
+        <string>-v</string>|' $plist
+    plutil -lint $plist >/dev/null || fail 'job plist broke'
+    pkill -x dynjectd 2>/dev/null
+    launchctl bootout $job 2>/dev/null
+    nap 100
+    launchctl bootstrap system $plist || fail 'job did not load again'
+    nap 300
+fi
+
 log_mark=0
 mark_log() { log_mark=$(wc -l < $dlog | tr -d ' ') }
 save_log() { tail -n +$(( log_mark + 1 )) $dlog > $results/$1-daemon.log 2>/dev/null }
@@ -243,6 +257,34 @@ note "  TextEdit running afterwards: $took"
 save_log case-5
 note 'case 7: one loader run after case 5'
 recovered case-5
+
+# ── d: what the system allows, and the daemon's own deadline check ────
+note 'case d: the time the system gives the daemon per message'
+allow=($(grep -Eo '[0-9]+ ms to answer' $dlog | awk '{print $1}' | sort -n))
+note "  $#allow messages; shortest ${allow[1]:-?} ms, median ${allow[$(( ($#allow + 1) / 2 ))]:-?} ms, longest ${allow[-1]:-?} ms"
+app_allow=($(grep -F 'application.com.apple.TextEdit' $dlog | grep -Eo '[0-9]+ ms to answer' | awk '{print $1}' | sort -n))
+note "  for TextEdit launches: ${app_allow[*]:-none}"
+quit_apps
+start_engine || fail 'engine did not start (d)'
+mark_log
+d=${app_allow[1]:-0}
+if (( d > 1600 )); then
+    # frozen until less than the daemon's one second margin is left, then let go
+    hold=$(( (d - 500) / 10 ))
+    kill -STOP $dpid
+    launch TextEdit
+    nap $hold
+    kill -CONT $dpid
+    wait_app TextEdit 20
+    nap 150
+    save_log case-d
+    note "  frozen for $(( hold * 10 )) ms of $d: TextEdit appeared after $took s more"
+    note "  daemon still running: $(kill -0 $dpid 2>/dev/null && print yes || print no)"
+    note "  skip line: $(grep -F 'SKIP (deadline' $results/case-d-daemon.log | tail -1)"
+    has_baseline TextEdit && note '  with baseline dylib: yes (not expected)' || note '  with baseline dylib: no (expected)'
+else
+    note "  not staged: no usable allowance was logged ($d ms)"
+fi
 
 # ── what the system wrote down ────────────────────────────────────────
 mkdir -p $results/reports

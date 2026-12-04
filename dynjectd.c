@@ -1709,6 +1709,14 @@ static uint64_t ms_to_ticks(uint64_t ms) {
   return ms * 1000000ULL * timebase.denom / timebase.numer;
 }
 
+/* Milliseconds from `now` to `deadline`, 0 when it has passed. */
+static uint64_t auth_ms_left(uint64_t deadline, uint64_t now) {
+  uint64_t per_ms = ms_to_ticks(1);
+
+  if (deadline <= now || per_ms == 0) return 0;
+  return (deadline - now) / per_ms;
+}
+
 static int auth_can_go_on(const es_message_t* message) {
   return auth_time_left(message->deadline, mach_absolute_time(),
                         ms_to_ticks(AUTH_MARGIN_MS));
@@ -1790,7 +1798,10 @@ static void handle_auth_exec(es_client_t* client, const es_message_t* message) {
   service_token = es_exec_arg(&message->event.exec, 1);
   copy_printable(service_log, sizeof(service_log), service_token.data,
                  service_token.length, 1);
-  VLOG("pid=%d %s evaluating bundleID", (int)pid, service_log);
+  VLOG("pid=%d %s evaluating bundleID, %llu ms to answer", (int)pid,
+       service_log,
+       (unsigned long long)auth_ms_left(message->deadline,
+                                        mach_absolute_time()));
 
   if (service_token.data != NULL && service_token.length > 0) {
     if (service_name_is_system_daemon(service_token.data,
@@ -1813,7 +1824,9 @@ static void handle_auth_exec(es_client_t* client, const es_message_t* message) {
   VLOG("xpcproxy pid=%d intercepting", (int)pid);
 
   if (!auth_can_go_on(message)) {
-    LOG("%s SKIP (deadline)", service_log);
+    LOG("%s SKIP (deadline, %llu ms left)", service_log,
+        (unsigned long long)auth_ms_left(message->deadline,
+                                         mach_absolute_time()));
     es_respond_auth_result(client, message, ES_AUTH_RESULT_ALLOW, false);
     return;
   }
@@ -1852,7 +1865,9 @@ static void handle_auth_exec(es_client_t* client, const es_message_t* message) {
   /* Arming touches every thread and the handler waits on the result, so
    * this is the last point where giving up leaves nothing behind. */
   if (!auth_can_go_on(message)) {
-    LOG("%s SKIP (deadline)", service_log);
+    LOG("%s SKIP (deadline, %llu ms left)", service_log,
+        (unsigned long long)auth_ms_left(message->deadline,
+                                         mach_absolute_time()));
     mach_port_deallocate(mach_task_self(), task);
     release_exception_port(exc_port);
     es_respond_auth_result(client, message, ES_AUTH_RESULT_ALLOW, false);

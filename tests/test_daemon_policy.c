@@ -665,6 +665,8 @@ int main(void) {
   assert(!auth_time_left(2000, 9000, 1000)); /* past it: no wrap-around */
   assert(!auth_time_left(0, 0, 0));
   assert(ms_to_ticks(0) == 0);
+  assert(auth_ms_left(ms_to_ticks(5000), ms_to_ticks(2000)) == 3000);
+  assert(auth_ms_left(ms_to_ticks(2000), ms_to_ticks(5000)) == 0);
   assert(ms_to_ticks(1000) > 0 && ms_to_ticks(2000) == 2 * ms_to_ticks(1000));
 
   assert(envp_pointer_count(511, 0, 513) == 513);

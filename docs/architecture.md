@@ -469,7 +469,8 @@ suggests the launch dies the same way, but that is a guess.
 the table is the engine before the daemon narrowed its events. with that
 change (result folder `20261204-052414`) cases a, 3, 5, 6 and 7 came out the
 same, and cases 1 and 4 changed: an ordinary program start no longer waits
-on a frozen daemon at all (0.01 s). an app launch still does. see
+on a frozen daemon at all (0.01 s). an app launch still does, for at most
+the 3.5 s the system allows for an exec of xpcproxy. see
 [resilience.md](resilience.md), section 3.
 
 what this settles:
