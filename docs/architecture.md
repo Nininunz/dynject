@@ -31,6 +31,10 @@ the files:
    with `-d`, `-c` and `-l`. [code]
 2. the loader checks it is root and that the daemon file can be executed, then
    opens the log. [code]
+   then the build gate (section 9): on a macos build other than the one a
+   release loader was tested on, it logs `PAUSED`, exits with status 3 and
+   does none of the steps below, unless `/opt/dynject/etc/allow-build` names
+   the running build. [code] [seen]
 3. it stops every running process owned by root whose name is the daemon's
    file name: SIGTERM, 3 seconds of grace, then SIGKILL and up to 2 more
    seconds. the name comparison uses the kernel's short name, so only its
@@ -422,7 +426,58 @@ found while writing this note. none is fixed here:
 
 ## 9. what an untested macos build does
 
-this is the input to s3. all [code]. neither program checks the os build.
+### the rule (s3, decided 2026-12-04)
+
+refuse, with an opt-in override. a release loader has the macos build it was
+tested on compiled in (`make TESTED_BUILD=...`, set by `tools/release/build.sh`
+from the build it runs on). before it stops, reads or patches anything, the
+loader compares that with `kern.osversion` (`build_gate.c`):
+
+| case | what the loader does |
+|---|---|
+| the running build is the tested one | goes on. one verbose line |
+| no tested build compiled in (a development build from `make`) | goes on, not checked. one verbose line |
+| another build | logs `PAUSED macOS build X is not the build this engine was tested on (Y)…`, exits 3. no daemon is stopped or started, amfid is not looked up, nothing is injected. apps launch normally |
+| another build, and `/opt/dynject/etc/allow-build` names it | logs `WARNING … running anyway because … names it` and goes on |
+
+the allow file is the owner saying "run on this build though nobody tested
+it". it holds one build name and nothing else but white space. it is read
+through `tweak_open_trusted`, so it must be a regular file owned by root, not
+writable by group or others, reached through no symbolic link. it covers that
+one build: after the next macos update the names differ again and the engine
+pauses again. there is no wildcard and no "always".
+
+a build that cannot be read counts as another build. the daemon has no gate of
+its own: it cannot start without the loader's one signature approval.
+
+what the gate does not do: it does not make an untested build safe to run on
+when allowed. and it only sees a change that comes with a new build name:
+whether a rapid security response changes `kern.osversion` has not been
+checked here.
+
+[seen] in the test vm, 2026-12-04 (`tools/vm/build-gate`, results
+`20261204-172006`), with three loaders from one checkout on build 26B131:
+
+- tested on 26B131, and with no tested build: one daemon, amfid entry
+  original, the baseline dylib loaded in textedit.
+- tested on a made-up build `26A000`: `PAUSED`, exit status 3, no daemon,
+  amfid entry original, textedit launched without the dylib. a daemon that
+  was already running when this loader ran was left running: the loader
+  touches nothing once it refuses. after a macos update that case does not
+  arise, because the update restarts the machine.
+- the same loader with an allow file that names another build, is writable
+  by others, is not owned by root, or is a symbolic link: paused each time,
+  and the log line says which.
+- with a root-owned allow file naming 26B131: the warning line, then a normal
+  start and an injected launch. with the file removed: paused again.
+
+not seen: a real macos update. the "other build" was simulated by compiling a
+different name into the loader, not by changing the guest's system.
+
+### what would happen without the gate
+
+this was the input to s3, and still describes a run that the allow file lets
+through. all [code].
 
 the loader, at boot:
 

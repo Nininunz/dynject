@@ -50,10 +50,12 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/files" "$tmp/assets" "$tmp/clang-cache" "$tmp/swift-cache"
 make -C "$root" clean
 make -C "$root" test
-make -C "$root" all
+# the loader starts nothing on a macOS build other than the one it is built and tested on here
+make -C "$root" all TESTED_BUILD="$build"
+strings "$root/build/dynject_loader" | grep -qx "$build" || { echo "loader does not record build $build" >&2; exit 1; }
 cp "$root/build/dynjectd" "$root/build/dynject_loader" "$tmp/files/"
 cp "$root/com.dynject.dynjectd.plist" "$root/dynjectd.conf.example" "$root/LICENSE" "$tmp/files/"
-clang -arch arm64e -lobjc -o "$tmp/files/amfid_state" "$root/tools/vm/amfid-state.c" "$root/amfid_stub.s" "$root/log.c"
+clang -arch arm64e -lobjc -o "$tmp/files/amfid_state" "$root/tools/vm/amfid-state.c" "$root/amfid_stub.s" "$root/log.c" "$root/build_gate.c" "$root/tweak_trust.c"
 codesign -f -s - "$tmp/files/amfid_state"
 for name in dynjectd dynject_loader amfid_state; do
     [ "$(lipo -archs "$tmp/files/$name")" = arm64e ] || { echo "$name is not arm64e" >&2; exit 1; }

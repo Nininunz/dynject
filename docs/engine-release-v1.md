@@ -59,6 +59,13 @@ characters. the archive name is a basename with no path components.
 `sourceCommit` is the release publisher's signed claim about the source; a hash
 in this manifest alone does not prove that the binaries were built from it.
 
+since the build gate (docs/architecture.md, section 9) the released loader also
+carries its tested build: on any other macos build it starts nothing, unless
+the machine's owner names that build in `/opt/dynject/etc/allow-build`. the
+manifest's `macOSBuild` and the loader's compiled-in build are the same value
+by construction; `build.sh` checks the loader for it. the allow file is not
+part of a release and the installer never writes it.
+
 the archive is a zip of exactly one `dynject-engine/` folder containing exactly
 the six files named in `files`. no other entries, symlinks, devices, absolute
 paths, `..`, resource forks, or extended attributes are allowed. zip64,

@@ -20,6 +20,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "build_gate.h"
 #include "log.h"
 
 #define AMFI_FRAMEWORK_PATH            \
@@ -36,6 +37,14 @@
 #define DEFAULT_DYNJECTD "/opt/dynject/bin/dynjectd"
 #define DEFAULT_CONFIG "/opt/dynject/etc/dynjectd.conf"
 #define DEFAULT_LOGFILE "/opt/dynject/log/dynjectd.log"
+
+/* The macOS build this binary was tested on.  A release build sets it
+   (make TESTED_BUILD=...); without it the build is not checked. */
+#ifndef DYNJECT_TESTED_BUILD
+#define DYNJECT_TESTED_BUILD ""
+#endif
+/* Told apart from every other failure by the launch job's last exit status. */
+#define EXIT_PAUSED_FOR_BUILD 3
 
 #define INSN_LDR_X17_8 0x58000051U
 #define INSN_BR_X17 0xD61F0220U
@@ -622,6 +631,29 @@ int main(int argc, char* argv[]) {
   log_init("dynject_loader", log_path, g_verbose);
 
   LOG("dynject_loader");
+
+  /* before anything is stopped, read or patched: is this a macOS build the
+     engine was tested on?  if not, start nothing. */
+  {
+    char current[BUILD_NAME_MAX];
+    char why[320];
+    BuildVerdict verdict;
+
+    if (build_current(current, sizeof(current)) != 0) current[0] = '\0';
+    verdict = build_gate(DYNJECT_TESTED_BUILD, current, BUILD_ALLOW_FILE, 0, why,
+                         sizeof(why));
+    if (verdict == BUILD_REFUSED) {
+      LOG("PAUSED %s. nothing was patched and nothing is injected. to run on "
+          "this build anyway, put its name alone in %s (root-owned)",
+          why, BUILD_ALLOW_FILE);
+      return EXIT_PAUSED_FOR_BUILD;
+    }
+    if (verdict == BUILD_ALLOWED) {
+      LOG("WARNING %s", why);
+    } else {
+      VLOG("%s", why);
+    }
+  }
 
   /* one daemon at a time */
   {

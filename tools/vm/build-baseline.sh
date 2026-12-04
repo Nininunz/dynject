@@ -16,7 +16,7 @@ cp "$project/com.dynject.dynjectd.plist" "$here/guest-setup.sh" "$out"/
 cp "$pubkey" "$out/id_ed25519.pub"
 clang -dynamiclib -arch arm64e -o "$out/libDynjectBaseline.dylib" "$here/baseline.c"
 codesign -f -s - "$out/libDynjectBaseline.dylib"
-clang -arch arm64e -lobjc -o "$out/amfid_state" "$here/amfid-state.c" "$project/amfid_stub.s" "$project/log.c"
+clang -arch arm64e -lobjc -o "$out/amfid_state" "$here/amfid-state.c" "$project/amfid_stub.s" "$project/log.c" "$project/build_gate.c" "$project/tweak_trust.c"
 codesign -f -s - "$out/amfid_state"
 (cd "$out" && shasum -a 256 dynjectd.new dynject_loader.new amfid_state com.dynject.dynjectd.plist guest-setup.sh id_ed25519.pub libDynjectBaseline.dylib > SHA256SUMS)
 (cd "$out" && shasum -a 256 -s -c SHA256SUMS)
