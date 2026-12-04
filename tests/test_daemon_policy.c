@@ -645,8 +645,38 @@ static void check_value_capacity(void) {
   assert(strcmp(small, "DYLD_INSERT_LIBRARIES=dynjectd.c") == 0);
 }
 
+static atomic_int g_budget_destroyed;
+static void budget_sleep(void* raw) { usleep((useconds_t)(*(int*)raw) * 1000); }
+static void budget_destroy(void* raw) {
+  (void)raw;
+  atomic_fetch_add(&g_budget_destroyed, 1);
+}
+
+/* work that fits the budget is waited for and left to the caller; work that
+ * doesn't is given up on, and cleans up after itself when it ends */
+static void check_budget(void) {
+  static int quick_ms = 20;
+  static int slow_ms = 400;
+  struct timespec before, after;
+  long waited_ms;
+
+  assert(run_with_budget(budget_sleep, budget_destroy, &quick_ms, 1000) == 1);
+  assert(atomic_load(&g_budget_destroyed) == 0);
+
+  clock_gettime(CLOCK_MONOTONIC, &before);
+  assert(run_with_budget(budget_sleep, budget_destroy, &slow_ms, 50) == 0);
+  clock_gettime(CLOCK_MONOTONIC, &after);
+  waited_ms = (after.tv_sec - before.tv_sec) * 1000 +
+              (after.tv_nsec - before.tv_nsec) / 1000000;
+  assert(waited_ms < 300); /* gave up at the budget, not at the work's end */
+  assert(atomic_load(&g_budget_destroyed) == 0); /* still running */
+  usleep(700 * 1000);
+  assert(atomic_load(&g_budget_destroyed) == 1);
+}
+
 int main(void) {
   log_init("test_daemon_policy", "/dev/null", 0);
+  check_budget();
   config_set_defaults();
   g_config.dylib_count = 2;
   strlcpy(g_config.dylibs[0].path, "dynjectd.c", PATH_MAX);

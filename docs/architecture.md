@@ -90,11 +90,14 @@ in order, all [code]:
    logs a line and goes on. this check is separate from the read in step 1.
    the file that was read is not provably the file that was checked.
 6. it logs each dylib and the approval summary.
-7. `es_new_client`, then `watch_only_xpcproxy`: target-path muting,
+7. `warm_digest_cache`: the approval check runs once for every configured
+   dylib, and a log line says how long it took. nothing is intercepted until
+   it is done.
+8. `es_new_client`, then `watch_only_xpcproxy`: target-path muting,
    inverted, so the system sends the client only execs of
    `/usr/libexec/xpcproxy`. if that can't be set up, every exec is sent, as
    before. a log line says which. then `es_subscribe` for `AUTH_EXEC` only.
-8. handlers for SIGTERM and SIGINT, then `dispatch_main`.
+9. handlers for SIGTERM and SIGINT, then `dispatch_main`.
 
 the config is never read again. there is no reload.
 
@@ -157,11 +160,19 @@ all [code].
    the task and the exception port.
 
 from the moment the breakpoint is hit until step 6, that one thread of the
-process is held. there is no overall time limit on this part.
+process is held. the part of the decision that reads files has 2 seconds
+(3c). the reads and writes of the target have no limit of their own.
 
 ### 3c. the decision, `handle_posix_spawn_bp`
 
 all [code]. the process is held throughout.
+
+steps 2 to 4 are `decide_launch`. it runs on a thread of its own through
+`run_with_budget`, and the handler waits for it at most 2 seconds
+(`DECISION_BUDGET_MS`). past that the handler logs `SKIP (decision took too
+long)` and lets the launch go as it was. the work is left to finish alone,
+which fills the digest cache for the next launch. it never touches the
+target; steps 1, 5 and 6 are the handler's.
 
 1. read the path about to be spawned from register x1 in the target.
 2. `check_match(name, path)`: a name containing `" Helper"` is skipped when
@@ -216,8 +227,8 @@ all [code].
   to 2.5 seconds for `g_active_handlers` to reach zero, logs how many are
   left, and calls `exit(0)`.
 - a handler in its 10 second wait notices within 250 ms, removes its
-  breakpoints and ends. a handler already inside 3c is not interrupted. if it
-  needs longer than 2.5 seconds, the daemon exits with a thread still held.
+  breakpoints and ends. a handler already inside 3c is not interrupted, but
+  its decision is limited to 2 seconds, under the 2.5 the daemon waits.
 - SIGKILL, a crash or a freeze: none of this runs.
 - the loader's grace before SIGKILL is 3 seconds, longer than the daemon's
   2.5.
@@ -270,7 +281,9 @@ strings. none touches a file or another process.
 - `build_dyld_for_bundle` does policy (`dylib_policy_for`, the two-subject
   rule, the enforce/audit choice), evidence (`access`, `dylib_approval`),
   output (the value) and logging in one loop.
-- `handle_posix_spawn_bp` reads the target, decides, and writes the target.
+- `handle_posix_spawn_bp` reads the target and writes it. the deciding in
+  between is now `decide_launch`, which takes a path and a label and returns
+  a match result and a value. it still reads files.
 - `dylib_approval` gathers evidence and also compares it with the config.
 - `config_load` opens the file and parses it. the parser can't be given
   text.
@@ -280,7 +293,8 @@ strings. none touches a file or another process.
 `set_hw_bps`, `make_exception_port`, `release_exception_port`,
 `receive_exception`, `wait_for_exception`, `task_is_gone`,
 `send_exception_reply`, `make_envp_with_dyld` (the writes),
-`spawn_xpc_handler`, `xpc_handler_entry`, `stop_daemon`,
+`spawn_xpc_handler`, `xpc_handler_entry`, `run_with_budget`,
+`warm_digest_cache`, `watch_only_xpcproxy`, `auth_can_go_on`, `stop_daemon`,
 `install_stop_handler`, `copy_printable`, `approval_state_changed`.
 
 ## 6. the globals
@@ -392,9 +406,9 @@ found while writing this note. none is fixed here:
    line past the 64th is counted as malformed.
 5. `set_hw_bps` does not check `thread_set_state`. if arming fails, the
    launch waits the full 10 seconds for nothing and logs a timeout.
-6. nothing bounds the time a process is held after its breakpoint (3b).
-   hashing is the long part: up to 256 mib per dylib when the cache misses,
-   and the cache is empty after every daemon start.
+6. nothing bounded the time a process is held after its breakpoint (3b).
+   hashing was the long part. fixed since: the digests are checked at start
+   and the decision has a 2 second budget (3c).
 7. the daemon exits when the config has no dylib (section 2). a tool that
    removes the last tweak leaves the job with nothing to keep running, and
    the loader logs "done" or "exited right after launch" depending on
@@ -473,13 +487,19 @@ on a frozen daemon at all (0.01 s). an app launch still does, for at most
 the 3.5 s the system allows for an exec of xpcproxy. see
 [resilience.md](resilience.md), section 3.
 
+with the decision budget and the check at start (result folder
+`20261204-054521`): case a's hold is gone (0.26 s, injected), a launch with
+changed files is released after 2 s without tweaks, a stop request no longer
+loses a held launch, and each first launch in case 7 takes about 0.15 s.
+cases 3 and 5 are unchanged. see [resilience.md](resilience.md), section 4.
+
 what this settles:
 
 - a frozen daemon stalls every program start on the machine, not only app
   launches, for about 15 seconds. then the system removes the daemon and
   everything proceeds. the stall ends by itself. [seen] the 15 seconds are
   the system's deadline on this build, not a number in this source.
-- when the daemon goes away for any reason, a launch it is holding is lost.
+- when the daemon is killed or frozen, a launch it is holding is lost.
   the user sees an app that does not open. [seen]
 - program starts that were only waiting for a reply are not lost. [seen]
 - with no daemon, the machine works normally without tweaks, and stays that

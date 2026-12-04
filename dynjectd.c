@@ -1297,80 +1297,200 @@ static void copy_printable(char* out, size_t out_size, const char* in,
   out[i] = '\0';
 }
 
+/* How long a launch may be held at its breakpoint while the daemon decides.
+ * Kept under STOP_WAIT_MS, so a daemon that is asked to stop still answers
+ * every launch it holds. */
+#define DECISION_BUDGET_MS 2000
+
+/* Runs work(payload) on a thread of its own and waits for it at most
+ * budget_ms. Returns 1 when it finished in time: the caller then owns the
+ * payload. Returns 0 when it didn't: the work goes on, nobody waits for it,
+ * and destroy(payload) runs when it ends, so the caller must not touch the
+ * payload again. If no thread could be made the work runs here, without a
+ * limit, and 1 is returned. */
+typedef struct {
+  pthread_mutex_t lock;
+  pthread_cond_t finished;
+  int done;
+  int abandoned;
+  void (*work)(void*);
+  void (*destroy)(void*);
+  void* payload;
+} BudgetJob;
+
+static void* budget_job_thread(void* raw) {
+  BudgetJob* job = raw;
+  int abandoned;
+
+  job->work(job->payload);
+  pthread_mutex_lock(&job->lock);
+  job->done = 1;
+  abandoned = job->abandoned;
+  pthread_cond_signal(&job->finished);
+  pthread_mutex_unlock(&job->lock);
+  if (abandoned) {
+    job->destroy(job->payload);
+    pthread_mutex_destroy(&job->lock);
+    pthread_cond_destroy(&job->finished);
+    free(job);
+  }
+  return NULL;
+}
+
+static int run_with_budget(void (*work)(void*), void (*destroy)(void*),
+                           void* payload, int budget_ms) {
+  BudgetJob* job = calloc(1, sizeof(*job));
+  pthread_attr_t attr;
+  pthread_t thread;
+  struct timespec wait;
+  int in_time;
+
+  if (job == NULL) {
+    work(payload);
+    return 1;
+  }
+  pthread_mutex_init(&job->lock, NULL);
+  pthread_cond_init(&job->finished, NULL);
+  job->work = work;
+  job->destroy = destroy;
+  job->payload = payload;
+
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  if (pthread_create(&thread, &attr, budget_job_thread, job) != 0) {
+    pthread_attr_destroy(&attr);
+    pthread_mutex_destroy(&job->lock);
+    pthread_cond_destroy(&job->finished);
+    free(job);
+    work(payload);
+    return 1;
+  }
+  pthread_attr_destroy(&attr);
+
+  wait.tv_sec = budget_ms / 1000;
+  wait.tv_nsec = (long)(budget_ms % 1000) * 1000000L;
+  pthread_mutex_lock(&job->lock);
+  while (!job->done) {
+    /* one wait for the whole budget; a wake-up without the work being done
+     * ends it early, which only makes the launch go ahead sooner */
+    if (pthread_cond_timedwait_relative_np(&job->finished, &job->lock,
+                                           &wait) != 0) {
+      break;
+    }
+  }
+  in_time = job->done;
+  if (!in_time) job->abandoned = 1;
+  pthread_mutex_unlock(&job->lock);
+
+  if (in_time) {
+    pthread_mutex_destroy(&job->lock);
+    pthread_cond_destroy(&job->finished);
+    free(job);
+  }
+  return in_time;
+}
+
+/* What one launch needs decided. The handler fills the first two fields from
+ * the target; decide_launch fills the rest from the config and from files. It
+ * never touches the target, so it can be left to finish alone. */
+typedef struct {
+  char app_path[PATH_MAX];
+  char service_name[256];
+  MatchResult match;
+  char dyld_value[4096];
+} LaunchDecision;
+
+static void decide_launch(void* raw) {
+  LaunchDecision* decision = raw;
+  const char* app_name = strrchr(decision->app_path, '/');
+  char identifier[200];
+  char verified[256];
+  int in_bundle;
+
+  app_name = app_name != NULL ? app_name + 1 : decision->app_path;
+  decision->dyld_value[0] = '\0';
+  decision->match = check_match(app_name, decision->app_path);
+  if (decision->match != MATCH_INJECT) return;
+
+  in_bundle = bundle_identifier_for_executable(decision->app_path, identifier,
+                                               sizeof(identifier));
+  if (in_bundle != 0) {
+    /* In a bundle without a readable identifier: no allow override can
+     * match, deny overrides and defaults still apply. */
+    snprintf(verified, sizeof(verified), "application.%s.", identifier);
+  }
+  build_dyld_for_bundle(decision->service_name,
+                        in_bundle != 0 ? verified : NULL, decision->dyld_value,
+                        sizeof(decision->dyld_value));
+}
+
 static int handle_posix_spawn_bp(task_t task, pid_t xpcproxy_pid,
                                  const char* service_name,
                                  thread_act_t exc_thread,
                                  arm_thread_state64_t* thread_state,
                                  mach_msg_type_number_t state_count) {
-  char app_path[PATH_MAX];
-  char dyld_value[4096];
+  LaunchDecision* decision;
   char app_log[NAME_MAX + 1];
   const char* app_name;
-  MatchResult match_result;
   mach_vm_address_t new_envp_address;
   kern_return_t kr;
+  int result = 0;
+
+  decision = calloc(1, sizeof(*decision));
+  if (decision == NULL) {
+    LOG("%s SKIP (out of memory)", service_name);
+    return -1;
+  }
 
   /* x1 contains the path of the binary xpcproxy is about to spawn */
-  if (read_remote_string(task, thread_state->__x[1], app_path,
-                         sizeof(app_path)) <= 0) {
+  if (read_remote_string(task, thread_state->__x[1], decision->app_path,
+                         sizeof(decision->app_path)) <= 0) {
     LOG("%s SKIP (spawn path unreadable)", service_name);
+    free(decision);
     return 0;
   }
+  strlcpy(decision->service_name, service_name,
+          sizeof(decision->service_name));
 
-  app_name = strrchr(app_path, '/');
-  if (app_name != NULL) {
-    app_name = app_name + 1;
-  } else {
-    app_name = app_path;
-  }
-
+  app_name = strrchr(decision->app_path, '/');
+  app_name = app_name != NULL ? app_name + 1 : decision->app_path;
   copy_printable(app_log, sizeof(app_log), app_name, strlen(app_name), 0);
   VLOG("caught pid=%d posix_spawn(%s)", (int)xpcproxy_pid, app_log);
-  (void)service_name;
 
-  match_result = check_match(app_name, app_path);
-
-  if (match_result != MATCH_INJECT) {
-    LOG("%s SKIP (%s)", service_name, match_skip_reason(match_result));
+  /* The thread is held from here on. Everything that reads files happens in
+   * decide_launch, within the budget; past it the launch goes ahead as it
+   * was, and the work finishes alone (which fills the digest cache). */
+  if (!run_with_budget(decide_launch, free, decision, DECISION_BUDGET_MS)) {
+    LOG("%s SKIP (decision took too long)", service_name);
     return 0;
+  }
+
+  if (decision->match != MATCH_INJECT) {
+    LOG("%s SKIP (%s)", service_name, match_skip_reason(decision->match));
+    goto out;
   }
 
   VLOG("match pid=%d %s", (int)xpcproxy_pid, app_log);
 
+  if (decision->dyld_value[strlen("DYLD_INSERT_LIBRARIES=")] == '\0') {
+    LOG("%s SKIP (no dylibs allowed for this bundle)", service_name);
+    goto out;
+  }
+
   /* x5 points to xpcproxy envp array */
   if (thread_state->__x[5] == 0) {
     LOG("%s SKIP (envp is NULL)", service_name);
-    return -1;
-  }
-
-  VLOG("policy pid=%d evaluating dylib policies for bundle: %s",
-       (int)xpcproxy_pid, service_name);
-
-  {
-    char identifier[200];
-    char verified[256];
-    int in_bundle = bundle_identifier_for_executable(app_path, identifier,
-                                                     sizeof(identifier));
-    if (in_bundle != 0) {
-      /* In a bundle without a readable identifier: no allow override can
-       * match, deny overrides and defaults still apply. */
-      snprintf(verified, sizeof(verified), "application.%s.", identifier);
-    }
-    build_dyld_for_bundle(service_name, in_bundle != 0 ? verified : NULL,
-                          dyld_value, sizeof(dyld_value));
-  }
-
-  if (dyld_value[strlen("DYLD_INSERT_LIBRARIES=")] == '\0') {
-    LOG("%s SKIP (no dylibs allowed for this bundle)", service_name);
-    return 0;
+    result = -1;
+    goto out;
   }
 
   new_envp_address = make_envp_with_dyld(
-      task, (mach_vm_address_t)thread_state->__x[5], dyld_value);
+      task, (mach_vm_address_t)thread_state->__x[5], decision->dyld_value);
 
   if (new_envp_address == 0) {
     LOG("%s SKIP (make_envp_with_dyld failed)", service_name);
-    return -1;
+    result = -1;
+    goto out;
   }
 
   thread_state->__x[5] = (uint64_t)new_envp_address;
@@ -1379,13 +1499,17 @@ static int handle_posix_spawn_bp(task_t task, pid_t xpcproxy_pid,
                         (thread_state_t)thread_state, state_count);
   if (kr != KERN_SUCCESS) {
     LOG("%s SKIP (thread_set_state: %s)", service_name, mach_error_string(kr));
-    return -1;
+    result = -1;
+    goto out;
   }
 
   LOG("%s(%s) MATCH (%d dylib(s) injected)", service_name, app_log,
-      dylib_count_in_value(dyld_value));
+      dylib_count_in_value(decision->dyld_value));
+  result = 1;
 
-  return 1;
+out:
+  free(decision);
+  return result;
 }
 
 typedef struct {
@@ -1685,6 +1809,28 @@ static int bundle_id_wants_injection(const char* bundle_id, size_t bundle_len) {
   }
 
   return 0;
+}
+
+/* Checks every configured dylib once before any launch is intercepted, so the
+ * first launch after a start doesn't wait for the hashing. Results go to the
+ * digest cache; what they mean for a launch is still decided per launch. */
+static void warm_digest_cache(void) {
+  uint64_t started = mach_absolute_time();
+  uint64_t per_ms;
+  mach_timebase_info_data_t timebase;
+  int i;
+
+  for (i = 0; i < g_config.dylib_count; i++) {
+    const char* why = "";
+    char actual[65];
+    dylib_approval(i, &why, actual);
+  }
+  mach_timebase_info(&timebase);
+  per_ms = timebase.numer != 0 ? 1000000ULL * timebase.denom / timebase.numer : 0;
+  LOG("checked %d dylib(s) before the first launch (%llu ms)",
+      g_config.dylib_count,
+      per_ms != 0 ? (unsigned long long)((mach_absolute_time() - started) / per_ms)
+                  : 0ULL);
 }
 
 #define XPCPROXY_PATH "/usr/libexec/xpcproxy"
@@ -2024,6 +2170,8 @@ int main(int argc, char* argv[]) {
     if (g_config.malformed_approvals > 0) LOG("ignored %d malformed dylib-sha256 line(s)", g_config.malformed_approvals);
     if (unmatched > 0) LOG("%d dylib-sha256 line(s) name no configured dylib", unmatched);
   }
+
+  warm_digest_cache();
 
   es_client = NULL;
   client_result = es_new_client(
