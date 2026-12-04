@@ -63,8 +63,11 @@ if ! grep -Fq '<string>-v</string>' $plist; then
     pkill -x dynjectd 2>/dev/null
     launchctl bootout $job 2>/dev/null
     nap 100
+    : > $dlog
     launchctl bootstrap system $plist || fail 'job did not load again'
-    nap 300
+    # loading starts the daemon. let it finish starting, or its start lines
+    # would be taken for the next daemon's.
+    for i in {1..300}; do grep -qF 'events:' $dlog && break; nap 20; done
 fi
 
 log_mark=0
@@ -74,14 +77,19 @@ save_log() { tail -n +$(( log_mark + 1 )) $dlog > $results/$1-daemon.log 2>/dev/
 # starts the engine the supported way and leaves the daemon's pid in $dpid.
 dpid=
 start_engine() {
+    local i ready=$(grep -cF 'events:' $dlog 2>/dev/null)
     launchctl kickstart -k $job >/dev/null 2>&1
-    local i
     for i in {1..50}; do
         nap 20
         dpid=$(pgrep -x dynjectd | head -1)
         [[ -n $dpid ]] && ! pgrep -x dynject_loader >/dev/null && break
     done
     [[ $(pgrep -x dynjectd | wc -l | tr -d ' ') == 1 ]] || return 1
+    # the daemon checks every dylib before it takes launches; wait for that
+    for i in {1..300}; do
+        (( $(grep -cF 'events:' $dlog 2>/dev/null) > ready )) && break
+        nap 20
+    done
     note "  engine started: daemon pid $dpid, amfid entry $(/opt/dynject/bin/amfid_state 2>&1)"
 }
 
@@ -120,20 +128,52 @@ probe_app() {
       print -r -- "$(since $t0)" > $1 ) &
 }
 
-# ── a: a normal launch with the slow config ───────────────────────────
-note 'case a: a normal launch, slow decision'
+# ── a: launches with the slow config ──────────────────────────────────
+note 'case a: first launch after a start (digests already checked)'
 start_engine || fail 'engine did not start (a)'
-mark_log; quit_apps; cold
+note "  start lines: $(grep -F 'before the first launch' $dlog | tail -1 | cut -c12-) / $(grep -F 'events:' $dlog | tail -1 | cut -c12-)"
+mark_log; quit_apps
 launch TextEdit
-nap 70
-note "  after 0.7 s: xpcproxy pids [$(pgrep -x xpcproxy | tr '\n' ' ')] TextEdit pids [$(pgrep -x TextEdit | tr '\n' ' ')]"
 wait_app TextEdit 120
-note "  TextEdit process appeared after $took s (0.7 s already waited)"
+note "  TextEdit process appeared after $took s"
 nap 150
 has_baseline TextEdit && note '  baseline dylib loaded: yes' || note '  baseline dylib loaded: no'
 save_log case-a
-note "  start line: $(grep -F 'events:' $dlog | tail -1)"
-note "  log: $(grep -c 'not approved' $results/case-a-daemon.log) skips, match line: $(grep -F MATCH $results/case-a-daemon.log | tail -1)"
+
+note 'case b: a launch whose decision is slow (files changed, about 4 s of hashing)'
+mark_log; quit_apps; cold
+launch TextEdit
+nap 70
+note "  after 0.7 s: TextEdit pids [$(pgrep -x TextEdit | tr '\n' ' ')]"
+wait_app TextEdit 120
+note "  TextEdit process appeared after $took s more"
+nap 150
+has_baseline TextEdit && note '  baseline dylib loaded: yes' || note '  baseline dylib loaded: no'
+nap 500
+save_log case-b
+note "  log: $(grep -F 'TextEdit' $results/case-b-daemon.log | grep -F SKIP | tail -1 | cut -c12-)"
+quit_apps
+launch TextEdit
+wait_app TextEdit 120
+nap 150
+has_baseline TextEdit && note "  the launch after that: injected (after $took s)" || note "  the launch after that: NOT injected ($took)"
+
+# ── s: a normal stop with a launch held ───────────────────────────────
+note 'case s: daemon asked to stop (SIGTERM) while a launch is held'
+quit_apps
+start_engine || fail 'engine did not start (s)'
+mark_log; cold
+launch TextEdit
+nap 70
+note "  held: TextEdit pids [$(pgrep -x TextEdit | tr '\n' ' ')]"
+t0=$EPOCHREALTIME
+kill -TERM $dpid
+dgone=never
+for i in {1..60}; do kill -0 $dpid 2>/dev/null || { dgone=$(since $t0); break }; nap 10; done
+wait_app TextEdit 15
+note "  daemon exited after $dgone s; TextEdit running afterwards: $took"
+save_log case-s
+note "  log: $(grep -F 'stopping on signal' $results/case-s-daemon.log | tail -1 | cut -c12-)"
 
 # ── 3: the daemon is killed with a launch held ────────────────────────
 note 'case 3: daemon killed (SIGKILL) while a launch is held'

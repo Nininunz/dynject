@@ -120,6 +120,27 @@ design:
    longer loses a held launch, because every handler answers before the stop
    wait ends.
 
+all four are built (e5b). seen in the vm on 2026-12-04, result folder
+`20261204-054521`, with the same slow config (32 dylibs, 7.75 gib to hash):
+
+- the daemon checked all 32 before taking launches, in 4.6 s, and said so in
+  its log. the first launch after the start took 0.26 s and was injected. it
+  was 4 to 5 s before. [seen]
+- a launch whose files had changed was held 2.05 s, released unchanged with
+  `SKIP (decision took too long)`, and opened without the test dylib. the
+  launch after it was injected in 0.14 s, from the cache the abandoned work
+  had filled. [seen]
+- a stop request (SIGTERM) with a launch held: the daemon exited 1.6 s later
+  with "0 launch(es) still in flight", and the app opened. [seen]
+- the first launch after each loader run in the fault cases took about
+  0.15 s and was injected. [seen]
+- a kill or a freeze with a launch held still loses that launch, as before.
+  [seen]
+
+what it costs: for the seconds the daemon spends checking at start, nothing
+is intercepted, so an app launched in that time runs without tweaks. with
+ordinary tweaks, a few hundred kib each, that is milliseconds.
+
 under `audit` the worker's result is only needed for the log line, so a
 budget miss could still inject. it does not: one rule for both modes is
 easier to reason about, and the next launch has a warm cache.
@@ -185,7 +206,7 @@ plist stays byte for byte what the contract and workbench's verifier expect.
 | id | what | where | size |
 |---|---|---|---|
 | e5a | done: only xpcproxy execs reach the daemon; deadline check in the callback | engine | small |
-| e5b | warm the cache at start; decision budget with a worker; `SKIP` lines for both | engine | medium |
+| e5b | done: digests checked at start; a 2 s budget for the decision, on a worker; `SKIP (decision took too long)` | engine | medium |
 | e5c | a test build with a fault point after arming, to stage the one case not yet seen (the daemon dies between arming and the hit) | engine, vm tooling | small |
 | e5d | workbench: why the engine stopped, "nothing to inject", refresh while visible | workbench | small to medium |
 
