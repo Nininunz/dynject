@@ -27,7 +27,7 @@ changing it:
    the new daemon, restore the backups, and verify the old engine starts.
 
 The repo currently has no general-purpose host upgrade script. For the signed
-`0.1.0-alpha.1` package on macOS build `26B131`, Workbench 0.1.18 has a reviewed
+`0.1.0-alpha.1` and `0.1.0-alpha.2` packages on macOS build `26B131`, Workbench 0.1.18 and later has a reviewed
 installer and rollback flow; see its
 [host installer guide](https://github.com/Nininunz/dynject-workbench/blob/v0.1.18/docs/engine-installer-host.md).
 Do not treat a successful build as authorization to install it on a daily-use Mac.

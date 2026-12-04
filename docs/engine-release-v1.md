@@ -1,7 +1,7 @@
 # engine release contract v1
 
 status: the local release-asset builder and Workbench 0.1.18 updater implement
-this contract. the first signed `0.1.0-alpha.1` prerelease is public. this
+this contract. the signed `0.1.0-alpha.1` and `0.1.0-alpha.2` prereleases are public. this
 format is for the first-party engine at `Nininunz/dynject`; it is not a tweak
 repository format.
 

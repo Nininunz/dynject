@@ -1,7 +1,7 @@
 # local engine release builder
 
 status: asset builder for the implemented [v1 engine release contract](../../docs/engine-release-v1.md).
-the first signed `0.1.0-alpha.1` prerelease was published from these tools.
+the signed `0.1.0-alpha.1` and `0.1.0-alpha.2` prereleases were published from these tools.
 it does not install an engine, create a tag, push a branch, or publish a GitHub
 release. the long-term signing key is an encrypted macOS login Keychain item
 (`com.nininunz.dynject.engine.release.v1`, account `ed25519-private`). it is
@@ -53,11 +53,15 @@ it derives the exact macOS build from the build host and refuses an existing
 output directory or local release tag. the package contains no live config or
 installed tweaks; the example config is for a fresh installation only.
 
-`./tools/release/stage-review.sh 0.1.0-alpha.1 0.1.17 /private/tmp/dynject-stage-v1`
-repeats a local Keychain-signed build, runs Workbench's producer integration
+`./tools/release/stage-review.sh 0.1.0-alpha.2 0.1.18 /private/tmp/dynject-stage-v1`
+makes a local Keychain-signed build, runs Workbench's producer integration
 test and read-only plan, and saves asset hashes and the plan in `review.txt`.
-the output directory must be new. this is a review artifact, not a release;
-delete it after review so a test package cannot be mistaken for published assets.
+the output directory must be new. it is a review artifact until someone decides
+otherwise. for `0.1.0-alpha.2` the reviewed assets themselves were published,
+after the same `dynjectd` ran the vm fault package, so the bytes that were
+reviewed and tested are the bytes that were released. delete a review directory
+that is not going to be published, so a test package cannot be mistaken for
+published assets.
 
 the signing key's public half is pinned in Workbench. this builder does not
 establish trust in its own output by itself.
