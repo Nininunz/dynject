@@ -14,6 +14,7 @@
 #include <mach/arm/thread_state.h>
 #include <mach/exception_types.h>
 #include <mach/mach.h>
+#include <mach/mach_time.h>
 #include <mach/mach_vm.h>
 #include <pthread.h>
 #include <ptrauth.h>
@@ -1688,6 +1689,59 @@ static int bundle_id_wants_injection(const char* bundle_id, size_t bundle_len) {
 
 #define XPCPROXY_PATH "/usr/libexec/xpcproxy"
 
+/* The system kills a client that hasn't answered an exec by the message's
+ * deadline, and every exec it was asked about waits until then. So the
+ * callback stops setting a launch up when less than this is left, and
+ * answers. The launch then runs without tweaks. */
+#define AUTH_MARGIN_MS 1000
+
+/* Whether there is still more than `margin` before `deadline`. All three are
+ * mach_absolute_time ticks. */
+static int auth_time_left(uint64_t deadline, uint64_t now, uint64_t margin) {
+  return deadline > now && deadline - now > margin;
+}
+
+static uint64_t ms_to_ticks(uint64_t ms) {
+  static mach_timebase_info_data_t timebase;
+
+  if (timebase.denom == 0) mach_timebase_info(&timebase);
+  if (timebase.numer == 0) return 0;
+  return ms * 1000000ULL * timebase.denom / timebase.numer;
+}
+
+/* Milliseconds from `now` to `deadline`, 0 when it has passed. */
+static uint64_t auth_ms_left(uint64_t deadline, uint64_t now) {
+  uint64_t per_ms = ms_to_ticks(1);
+
+  if (deadline <= now || per_ms == 0) return 0;
+  return (deadline - now) / per_ms;
+}
+
+static int auth_can_go_on(const es_message_t* message) {
+  return auth_time_left(message->deadline, mach_absolute_time(),
+                        ms_to_ticks(AUTH_MARGIN_MS));
+}
+
+/* Asks the system to send this client only execs of xpcproxy, so that a slow
+ * or stopped daemon can't hold up every other program start. The client must
+ * not be subscribed yet. Returns 1 when that is in place; 0 leaves the client
+ * as it was made, receiving every exec, which works as before. */
+static int watch_only_xpcproxy(es_client_t* client) {
+  /* Inverting keeps the paths the system mutes by default, which would then
+   * be the ones selected. Start from an empty set. */
+  if (es_unmute_all_target_paths(client) != ES_RETURN_SUCCESS) return 0;
+  if (es_mute_path(client, XPCPROXY_PATH, ES_MUTE_PATH_TYPE_TARGET_LITERAL) !=
+      ES_RETURN_SUCCESS) {
+    return 0;
+  }
+  if (es_invert_muting(client, ES_MUTE_INVERSION_TYPE_TARGET_PATH) !=
+      ES_RETURN_SUCCESS) {
+    es_unmute_all_target_paths(client);
+    return 0;
+  }
+  return 1;
+}
+
 /* Only Apple's xpcproxy: a path that merely contains "xpcproxy" lets any
  * program have itself intercepted. */
 static int exec_target_is_xpcproxy(const char* path, size_t path_len,
@@ -1744,7 +1798,10 @@ static void handle_auth_exec(es_client_t* client, const es_message_t* message) {
   service_token = es_exec_arg(&message->event.exec, 1);
   copy_printable(service_log, sizeof(service_log), service_token.data,
                  service_token.length, 1);
-  VLOG("pid=%d %s evaluating bundleID", (int)pid, service_log);
+  VLOG("pid=%d %s evaluating bundleID, %llu ms to answer", (int)pid,
+       service_log,
+       (unsigned long long)auth_ms_left(message->deadline,
+                                        mach_absolute_time()));
 
   if (service_token.data != NULL && service_token.length > 0) {
     if (service_name_is_system_daemon(service_token.data,
@@ -1765,6 +1822,14 @@ static void handle_auth_exec(es_client_t* client, const es_message_t* message) {
   }
 
   VLOG("xpcproxy pid=%d intercepting", (int)pid);
+
+  if (!auth_can_go_on(message)) {
+    LOG("%s SKIP (deadline, %llu ms left)", service_log,
+        (unsigned long long)auth_ms_left(message->deadline,
+                                         mach_absolute_time()));
+    es_respond_auth_result(client, message, ES_AUTH_RESULT_ALLOW, false);
+    return;
+  }
 
   task = MACH_PORT_NULL;
   kr = task_for_pid(mach_task_self(), pid, &task);
@@ -1791,6 +1856,18 @@ static void handle_auth_exec(es_client_t* client, const es_message_t* message) {
   if (kr != KERN_SUCCESS) {
     LOG("%s SKIP (task_set_exception_ports: %s)", service_log,
         mach_error_string(kr));
+    mach_port_deallocate(mach_task_self(), task);
+    release_exception_port(exc_port);
+    es_respond_auth_result(client, message, ES_AUTH_RESULT_ALLOW, false);
+    return;
+  }
+
+  /* Arming touches every thread and the handler waits on the result, so
+   * this is the last point where giving up leaves nothing behind. */
+  if (!auth_can_go_on(message)) {
+    LOG("%s SKIP (deadline, %llu ms left)", service_log,
+        (unsigned long long)auth_ms_left(message->deadline,
+                                         mach_absolute_time()));
     mach_port_deallocate(mach_task_self(), task);
     release_exception_port(exc_port);
     es_respond_auth_result(client, message, ES_AUTH_RESULT_ALLOW, false);
@@ -1970,6 +2047,12 @@ int main(int argc, char* argv[]) {
     default:
       fprintf(stderr, "error: es_new_client failed: %d\n", (int)client_result);
       return 1;
+  }
+
+  if (watch_only_xpcproxy(es_client)) {
+    LOG("events: only execs of %s are sent to the daemon", XPCPROXY_PATH);
+  } else {
+    LOG("events: every exec is sent to the daemon (narrowing them failed)");
   }
 
   events[0] = ES_EVENT_TYPE_AUTH_EXEC;

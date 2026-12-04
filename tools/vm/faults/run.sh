@@ -32,6 +32,8 @@ touch $results/.start
 # snapshot that lacks them still works.
 install -o root -g wheel -m 755 $here/libDynjectBaseline.dylib $base || fail 'baseline dylib missing from the package'
 install -o root -g wheel -m 755 $here/amfid_state /opt/dynject/bin/amfid_state || fail 'amfid_state missing from the package'
+install -o root -g wheel -m 755 $here/dynjectd.new /opt/dynject/bin/dynjectd || fail 'daemon missing from the package'
+note "daemon under test: sha256 $(shasum -a 256 /opt/dynject/bin/dynjectd | cut -c1-16)"
 
 # a config that makes the decision slow: the baseline dylib is allowed and
 # approved, and 31 large files without an approval are hashed before each is
@@ -50,6 +52,20 @@ sha=$(shasum -a 256 $base | awk '{print $1}')
     done
 } > $conf
 chown root:wheel $conf; chmod 644 $conf
+
+# verbose, in the guest only: the daemon then logs how long the system gives
+# it for each message. the job has to be loaded again to pick the change up.
+plist=/Library/LaunchDaemons/com.dynject.dynjectd.plist
+if ! grep -Fq '<string>-v</string>' $plist; then
+    sed -i '' 's|<string>/opt/dynject/bin/dynject_loader</string>|&\
+        <string>-v</string>|' $plist
+    plutil -lint $plist >/dev/null || fail 'job plist broke'
+    pkill -x dynjectd 2>/dev/null
+    launchctl bootout $job 2>/dev/null
+    nap 100
+    launchctl bootstrap system $plist || fail 'job did not load again'
+    nap 300
+fi
 
 log_mark=0
 mark_log() { log_mark=$(wc -l < $dlog | tr -d ' ') }
@@ -96,6 +112,13 @@ probe() {
     local t0=$EPOCHREALTIME
     ( /usr/bin/true; print -r -- "$? $(since $t0)" > $1 ) &
 }
+# an app launch, timed the same way: until the app's process exists.
+probe_app() {
+    local t0=$EPOCHREALTIME
+    ( launchctl asuser 501 sudo -u test open -g -a $2 >/dev/null 2>&1
+      while ! pgrep -x $2 >/dev/null; do zselect -t 10; done
+      print -r -- "$(since $t0)" > $1 ) &
+}
 
 # ── a: a normal launch with the slow config ───────────────────────────
 note 'case a: a normal launch, slow decision'
@@ -109,6 +132,7 @@ note "  TextEdit process appeared after $took s (0.7 s already waited)"
 nap 150
 has_baseline TextEdit && note '  baseline dylib loaded: yes' || note '  baseline dylib loaded: no'
 save_log case-a
+note "  start line: $(grep -F 'events:' $dlog | tail -1)"
 note "  log: $(grep -c 'not approved' $results/case-a-daemon.log) skips, match line: $(grep -F MATCH $results/case-a-daemon.log | tail -1)"
 
 # ── 3: the daemon is killed with a launch held ────────────────────────
@@ -169,6 +193,8 @@ rm -f $results/probe-4.txt
 kill -STOP $dpid
 t0=$EPOCHREALTIME
 probe $results/probe-4.txt
+rm -f $results/probe-4-app.txt
+probe_app $results/probe-4-app.txt Calculator
 dgone=; pdone=
 for i in {1..300}; do
     [[ -z $dgone ]] && ! kill -0 $dpid 2>/dev/null && dgone=$(since $t0)
@@ -178,6 +204,8 @@ for i in {1..300}; do
 done
 note "  frozen daemon gone by itself after: ${dgone:-not within 150 s}"
 note "  a program started during the freeze finished after: ${pdone:-not within 150 s} (status and own time: $(<$results/probe-4.txt 2>/dev/null))"
+nap 100
+note "  an app launched during the freeze had a process after: $(<$results/probe-4-app.txt 2>/dev/null) s"
 if [[ -z $dgone ]]; then kill -KILL $dpid; note '  daemon killed by the test'; nap 200; fi
 save_log case-4
 note 'case 7: one loader run after case 4'
@@ -229,6 +257,34 @@ note "  TextEdit running afterwards: $took"
 save_log case-5
 note 'case 7: one loader run after case 5'
 recovered case-5
+
+# ── d: what the system allows, and the daemon's own deadline check ────
+note 'case d: the time the system gives the daemon per message'
+allow=($(grep -Eo '[0-9]+ ms to answer' $dlog | awk '{print $1}' | sort -n))
+note "  $#allow messages; shortest ${allow[1]:-?} ms, median ${allow[$(( ($#allow + 1) / 2 ))]:-?} ms, longest ${allow[-1]:-?} ms"
+app_allow=($(grep -F 'application.com.apple.TextEdit' $dlog | grep -Eo '[0-9]+ ms to answer' | awk '{print $1}' | sort -n))
+note "  for TextEdit launches: ${app_allow[*]:-none}"
+quit_apps
+start_engine || fail 'engine did not start (d)'
+mark_log
+d=${app_allow[1]:-0}
+if (( d > 1600 )); then
+    # frozen until less than the daemon's one second margin is left, then let go
+    hold=$(( (d - 500) / 10 ))
+    kill -STOP $dpid
+    launch TextEdit
+    nap $hold
+    kill -CONT $dpid
+    wait_app TextEdit 20
+    nap 150
+    save_log case-d
+    note "  frozen for $(( hold * 10 )) ms of $d: TextEdit appeared after $took s more"
+    note "  daemon still running: $(kill -0 $dpid 2>/dev/null && print yes || print no)"
+    note "  skip line: $(grep -F 'SKIP (deadline' $results/case-d-daemon.log | tail -1)"
+    has_baseline TextEdit && note '  with baseline dylib: yes (not expected)' || note '  with baseline dylib: no (expected)'
+else
+    note "  not staged: no usable allowance was logged ($d ms)"
+fi
 
 # ── what the system wrote down ────────────────────────────────────────
 mkdir -p $results/reports

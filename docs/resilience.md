@@ -61,13 +61,39 @@ design:
    stuck; that case stays with the system's own kill, as observed.
 2. **narrow what reaches the callback.** endpoint security can mute by the
    event's target path, and that muting can be inverted so that only chosen
-   paths are delivered. if `AUTH_EXEC` honours an inverted target mute for
-   `/usr/libexec/xpcproxy`, a slow or frozen daemon stalls only launchd
-   service starts, not every program start. **this is not verified.** it is
-   the first thing to try, in the vm, with case 4 of the fault package as the
-   test: the probe (`/usr/bin/true`) should finish at once while the daemon is
-   frozen. if the api does not behave that way for exec events, this step is
-   dropped and step 1 stands alone.
+   paths are delivered. for exec events the target is the file being
+   executed (the sdk's `ESClient.h` lists it). the daemon asks for execs of
+   `/usr/libexec/xpcproxy` only, before it subscribes, and falls back to
+   every exec if any of the three calls fails.
+
+both are built (e5a). seen in the vm on 2026-12-04, result folder
+`20261204-052414`:
+
+- the start line says only execs of xpcproxy are sent, and injection works
+  as before. [seen]
+- with the daemon frozen, an ordinary program start finished in 0.01 s. it
+  was 15 s before. [seen]
+- an app launched during the freeze still waited, until the system killed
+  the daemon, and then opened. [seen]
+- the system gives the daemon 3.5 s for an exec of xpcproxy: 96 messages in
+  one run, every one between 3498 and 3499 ms (the daemon logs this in
+  verbose mode). an ordinary exec gets about 15 s, which is where the earlier
+  number came from. so a frozen daemon now delays a service launch by 3.5 s
+  at most before the system removes it. result folder `20261204-052956`. [seen]
+- the system only notices a frozen daemon when the next xpcproxy exec comes.
+  with a launch held and nothing else starting, that took 16 to 33 s across
+  runs. nothing is stalled in that time except the held launch. [seen]
+- the deadline check, staged: daemon frozen for 2990 ms of the 3499, then
+  let go. it logged `SKIP (deadline, 532 ms left)`, the app opened at once
+  without the test dylib, and the daemon stayed up. [seen]
+- the margin is 1 s of those 3.5 s.
+
+not used, but new in the macos 27 sdk and worth knowing:
+`es_set_deadline_max_milliseconds` lowers the deadline for a client, and
+`es_set_deadline_miss_mode` can make a missed deadline allow the operation
+without killing the client. a lower deadline would shorten the stall for
+service launches. it would also get a busy but healthy daemon killed sooner,
+so it is left alone until there is a reason.
 
 ## 4. the hold after the breakpoint
 
@@ -158,7 +184,7 @@ plist stays byte for byte what the contract and workbench's verifier expect.
 
 | id | what | where | size |
 |---|---|---|---|
-| e5a | try the inverted target mute in the vm; keep or drop it. deadline check in the callback | engine | small |
+| e5a | done: only xpcproxy execs reach the daemon; deadline check in the callback | engine | small |
 | e5b | warm the cache at start; decision budget with a worker; `SKIP` lines for both | engine | medium |
 | e5c | a test build with a fault point after arming, to stage the one case not yet seen (the daemon dies between arming and the hit) | engine, vm tooling | small |
 | e5d | workbench: why the engine stopped, "nothing to inject", refresh while visible | workbench | small to medium |
@@ -170,8 +196,10 @@ SIGTERM during a held launch loses nothing. vm only, never the host.
 
 ## 10. open
 
-- whether `AUTH_EXEC` honours an inverted target mute (section 3). unknown
-  until tried.
+- the 3.5 s allowance is this build's. the margin is a fixed second, so a
+  build that allows less than about 1.5 s would skip every launch. the daemon
+  would say so in its log (`SKIP (deadline, ...)`), and s3's check after an
+  update would catch it.
 - whether 2 seconds is the right budget. it is chosen to sit under the stop
   wait. the live log's launch times after e5b will say whether it is ever
   reached.

@@ -90,8 +90,10 @@ in order, all [code]:
    logs a line and goes on. this check is separate from the read in step 1.
    the file that was read is not provably the file that was checked.
 6. it logs each dylib and the approval summary.
-7. `es_new_client`, then `es_subscribe` for `AUTH_EXEC` only. nothing is
-   muted, so every exec on the machine reaches the callback.
+7. `es_new_client`, then `watch_only_xpcproxy`: target-path muting,
+   inverted, so the system sends the client only execs of
+   `/usr/libexec/xpcproxy`. if that can't be set up, every exec is sent, as
+   before. a log line says which. then `es_subscribe` for `AUTH_EXEC` only.
 8. handlers for SIGTERM and SIGINT, then `dispatch_main`.
 
 the config is never read again. there is no reload.
@@ -100,7 +102,9 @@ the config is never read again. there is no reload.
 
 ### 3a. the endpoint security callback, `handle_auth_exec`
 
-it runs for every exec, on the client's queue, one at a time. all [code].
+it runs on the client's queue, one message at a time: for execs of xpcproxy
+only when the narrowing in section 2 is in place, else for every exec. all
+[code].
 
 1. no process or no target in the message: allow.
 2. daemon stopping (`g_stopping`): allow.
@@ -126,7 +130,9 @@ it runs for every exec, on the client's queue, one at a time. all [code].
 11. `es_respond_auth_result(ALLOW)`, uncached.
 
 any failure in 7 to 10 undoes what was set up and allows the exec. the
-callback never denies and never reads the message's deadline. steps 7 to 10
+callback never denies. before step 7 and again before step 9 it compares the
+clock with the message's deadline, and with less than a second left it
+allows the exec with `SKIP (deadline)` and sets nothing up. steps 7 to 10
 are mach calls and a thread creation. they are normally quick but have no
 bound of their own.
 
@@ -459,6 +465,13 @@ not staged: case 2, the daemon dying after it armed a breakpoint and before
 the breakpoint is hit. that gap is a few milliseconds and can't be hit from
 outside. it needs a test build of the daemon with a fault point. case 3
 suggests the launch dies the same way, but that is a guess.
+
+the table is the engine before the daemon narrowed its events. with that
+change (result folder `20261204-052414`) cases a, 3, 5, 6 and 7 came out the
+same, and cases 1 and 4 changed: an ordinary program start no longer waits
+on a frozen daemon at all (0.01 s). an app launch still does, for at most
+the 3.5 s the system allows for an exec of xpcproxy. see
+[resilience.md](resilience.md), section 3.
 
 what this settles:
 
