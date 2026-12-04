@@ -44,3 +44,18 @@ baseline in a disposable boot. The included smoke package checks the daemon's
 signature and enforce startup, launches TextEdit, and confirms its denied test
 dylib was not loaded. It does not replace the daemon's unit tests or exercise
 every injection and rollback case.
+
+## when a run is stuck
+
+`run.sh` ends the guest test after `DYNJECT_VM_TIMEOUT` seconds (900 if unset)
+and bounds the steps that copy results out, then force-stops the guest as
+before. from another terminal, `./tools/vm/recover.sh` force-stops the guest
+and restores the clean snapshot. it touches no other vm.
+
+## fault observations
+
+`./tools/vm/faults/build.sh <dir>` builds a package that freezes and kills the
+daemon in the guest and records what launches do. run it with
+`./tools/vm/run.sh <dir>`. the package brings its own test dylib and
+`amfid_state`, so it does not depend on what the snapshot holds. the results
+are written up in `docs/architecture.md`, section 10.

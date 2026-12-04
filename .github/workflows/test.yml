@@ -1,0 +1,23 @@
+# the unit tests only. they build the daemon's and loader's code into test
+# programs; nothing here starts the daemon, the loader, or touches amfid.
+name: test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: toolchain
+        run: |
+          sw_vers
+          clang --version
+      - name: make test
+        run: make test
