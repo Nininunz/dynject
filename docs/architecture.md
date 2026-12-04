@@ -437,28 +437,51 @@ still survives it on a new build. both need the vm with a real newer build.
 
 ## 10. hang and crash behaviour
 
-not observed yet. the cases, from e5 step 1:
+staged in the vm on 2026-12-04 with `tools/vm/faults`, twice, with the same
+results. the result folders are `20261204-050450` and `20261204-050910` under
+`tools/vm/.local/results/` (kept outside git). the daemon was frozen with
+SIGSTOP and killed with SIGKILL from outside. no engine code was changed.
 
-1. the daemon dies while an auth reply is owed.
-2. the daemon dies after arming a breakpoint and before it is hit.
-3. the daemon dies with a thread held at the breakpoint.
-4. the callback is frozen.
-5. a handler is frozen with a thread held.
-6. whether new launches proceed while no daemon runs.
-7. whether one run of the loader restores injection after each of the above.
+the test config makes the decision slow on purpose: 31 files of 250 mib
+without an approval, each hashed before it is skipped.
 
-what the code says to expect, to be confirmed or corrected:
+| case | what was done | what happened |
+|---|---|---|
+| a | a normal launch with the slow config | the launch was held for about 4 seconds, then ran with the test dylib loaded. [seen] |
+| 1 | daemon frozen, a program start left waiting, daemon killed | the start went through 0.2 s after the kill, with status 0. [seen] |
+| 3 | daemon killed with a launch held at its breakpoint | the held process died within 0.13 s with `EXC_BREAKPOINT` (SIGTRAP), and a crash report for `xpcproxy` was written. the app did not open and was not started again in the next 15 s. [seen] |
+| 4 | daemon frozen, nothing held | a program start waited 15.0 s. at 15.2 s the system killed the daemon: "EndpointSecurity client terminated because it failed to respond to a message before its deadline". the start then went through with status 0. no daemon ran afterwards. [seen] |
+| 5 | daemon frozen with a launch held | 16 s (first run) and 24 s (second run) later the system killed the daemon in the same way, and the held process died at that moment with SIGTRAP. the app did not open. [seen] |
+| 6 | a launch with no daemon running | the app opened in 0.13 s, without the test dylib. [seen] |
+| 7 | one loader run after each of 1, 3, 4, 5 | one daemon, amfid's entry original, and the next launch had the test dylib loaded. each of those first launches was held about 4.5 s, because the digest cache starts empty. [seen] |
 
-- cases 1 and 4 are endpoint security's to resolve. the daemon has no part in
-  what happens to an exec whose reply never comes. [code]
-- case 2: the breakpoint registers stay set in a process whose exception port
-  is now dead. [code] what the kernel does when that breakpoint is hit is not
-  in this source.
-- case 3 and 5: the thread waits for a reply that never comes. [code] whether
-  the port's death releases or kills it is not in this source.
-- case 6: with no client subscribed, nothing intercepts. launches should be
-  normal and without tweaks. [code]
-- case 7: a loader run starts from nothing: new config, new addresses, empty
-  cache, no memory of processes the old daemon armed. [code]
+not staged: case 2, the daemon dying after it armed a breakpoint and before
+the breakpoint is hit. that gap is a few milliseconds and can't be hit from
+outside. it needs a test build of the daemon with a fault point. case 3
+suggests the launch dies the same way, but that is a guess.
 
-each case gets a [seen] line here once it has been staged in the vm.
+what this settles:
+
+- a frozen daemon stalls every program start on the machine, not only app
+  launches, for about 15 seconds. then the system removes the daemon and
+  everything proceeds. the stall ends by itself. [seen] the 15 seconds are
+  the system's deadline on this build, not a number in this source.
+- when the daemon goes away for any reason, a launch it is holding is lost.
+  the user sees an app that does not open. [seen]
+- program starts that were only waiting for a reply are not lost. [seen]
+- with no daemon, the machine works normally without tweaks, and stays that
+  way until something runs the loader. nothing does that today. [seen] for
+  the first half, [code] for the second (`RunAtLoad`, no `KeepAlive`).
+- one loader run is a full recovery from every staged case, and amfid's
+  entry was original after each of the five starts in one boot. [seen]
+- the time a launch is held is set by how much there is to hash, and nothing
+  limits it (finding 6 in section 8). 7.75 gib took about 4 seconds here.
+  [seen]
+
+what it does not settle: case 2, a daemon that crashes by itself in the
+middle of a write to the target, and anything on another macos build.
+
+to repeat it: `./tools/vm/faults/build.sh <dir>` then
+`./tools/vm/run.sh <dir>`. the runner ends the guest test after
+`DYNJECT_VM_TIMEOUT` seconds (900 if unset), and `./tools/vm/recover.sh`
+force-stops the guest and restores the clean snapshot from another terminal.

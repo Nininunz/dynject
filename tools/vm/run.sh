@@ -12,6 +12,31 @@ local_dir="$here/.local"
 key="$local_dir/id_ed25519"
 known_hosts="$local_dir/known_hosts"
 guest_package=/Users/test/vmrun
+# the longest the guest test may run, and the longest each later ssh step may
+# take. a fault test can leave the guest unable to start any program, and then
+# ssh stays connected and never returns.
+limit=${DYNJECT_VM_TIMEOUT:-900}
+
+# bounded seconds command...: runs the command, ends it after that many
+# seconds. returns its status, or 124 when it was ended.
+bounded() {
+    local seconds=$1 pid ends status
+    shift
+    "$@" </dev/null &
+    pid=$!
+    ends=$((SECONDS + seconds))
+    while kill -0 "$pid" 2>/dev/null; do
+        if [ "$SECONDS" -ge "$ends" ]; then
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+            return 124
+        fi
+        sleep 1
+    done
+    status=0
+    wait "$pid" || status=$?
+    return "$status"
+}
 
 [ -f "$package/SHA256SUMS" ] && [ -f "$package/run.sh" ] || { echo 'test package needs SHA256SUMS and run.sh' >&2; exit 1; }
 [ -f "$key" ] || { echo 'run setup.sh first' >&2; exit 1; }
@@ -57,13 +82,14 @@ scp "${ssh_opts[@]}" -r "$stage/package" "test@$ip:$guest_package"
 stamp=$(date '+%Y%m%d-%H%M%S')
 results="$local_dir/results/$stamp"
 mkdir -p "$results"
-set +e
-ssh "${ssh_opts[@]}" "test@$ip" "cd '$guest_package' && sudo -n ./run.sh"
-run_status=$?
-set -e
-scp "${ssh_opts[@]}" -r "test@$ip:$guest_package/results/." "$results/" || true
-ssh "${ssh_opts[@]}" "test@$ip" 'sync' || true
+run_status=0
+bounded "$limit" ssh "${ssh_opts[@]}" "test@$ip" "cd '$guest_package' && sudo -n ./run.sh" || run_status=$?
+bounded 60 scp "${ssh_opts[@]}" -o ConnectTimeout=5 -r "test@$ip:$guest_package/results/." "$results/" || true
+bounded 20 ssh "${ssh_opts[@]}" -o ConnectTimeout=5 "test@$ip" 'sync' || true
 echo "results: $results"
+if [ "$run_status" -eq 124 ]; then
+    echo "guest test did not finish in ${limit}s; the guest is being force-stopped" >&2
+fi
 [ "$run_status" -eq 0 ] || exit "$run_status"
 grep -q '^DONE ' "$results/summary.txt" || { echo 'test did not reach DONE' >&2; exit 1; }
 echo 'test reached DONE; review summary and detailed logs before accepting it'
