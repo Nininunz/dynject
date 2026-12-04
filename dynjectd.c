@@ -85,6 +85,12 @@ static Config g_config;
 static char g_config_warnings[MAX_CONFIG_WARNINGS][PATH_MAX + 160];
 static int g_config_warning_count;
 
+/* Whether the config that was read came through tweak_open_trusted: the very
+ * file that passed the ownership check is the one that was parsed. If it
+ * didn't pass, the file is read by name as before and the reason is kept. */
+static int g_config_trusted;
+static const char* g_config_untrusted_reason = "";
+
 __attribute__((format(printf, 1, 2))) static void config_warn(const char* fmt,
                                                               ...) {
   va_list args;
@@ -103,6 +109,8 @@ static void config_set_defaults(void) {
   g_config.inject_ui_apps = 1;
   g_config.skip_helpers = 1;
   g_config_warning_count = 0;
+  g_config_trusted = 0;
+  g_config_untrusted_reason = "";
 }
 
 /* yes/no settings. Anything that isn't a known word keeps the current value
@@ -196,7 +204,21 @@ static void config_load(const char* path) {
   int pending_capacity = 0;
   int line_no = 0;
 
-  file = fopen(path, "r");
+  {
+    int fd = tweak_open_trusted(path, geteuid(), &g_config_untrusted_reason);
+
+    file = NULL;
+    if (fd >= 0) {
+      file = fdopen(fd, "r");
+      if (file != NULL) {
+        g_config_trusted = 1;
+      } else {
+        close(fd);
+        g_config_untrusted_reason = "could not be read";
+      }
+    }
+    if (file == NULL) file = fopen(path, "r");
+  }
   if (file == NULL) {
     return;
   }
@@ -233,6 +255,7 @@ static void config_load(const char* path) {
 
     colon = strchr(s, ':');
     if (colon == NULL) {
+      config_warn("line %d: no ':' in the line; ignored", line_no);
       continue;
     }
     *colon = '\0';
@@ -282,7 +305,12 @@ static void config_load(const char* path) {
       char* p3;
 
       p1 = strchr(value, ':');
-      if (p1 == NULL) continue;
+      if (p1 == NULL) {
+        config_warn("line %d: dylib-override needs path:allow|deny:pattern; "
+                    "ignored",
+                    line_no);
+        continue;
+      }
 
       size_t plen = (size_t)(p1 - value);
       if (plen >= PATH_MAX) plen = PATH_MAX - 1;
@@ -290,7 +318,12 @@ static void config_load(const char* path) {
       dylib_path[plen] = '\0';
 
       p2 = strchr(p1 + 1, ':');
-      if (p2 == NULL) continue;
+      if (p2 == NULL) {
+        config_warn("line %d: dylib-override needs path:allow|deny:pattern; "
+                    "ignored",
+                    line_no);
+        continue;
+      }
 
       plen = (size_t)(p2 - (p1 + 1));
       if (plen >= sizeof(policy_str)) plen = sizeof(policy_str) - 1;
@@ -345,9 +378,13 @@ static void config_load(const char* path) {
       /* dylib-sha256:<path>:<64 hex>. The digest has no colon, so the last one splits. */
       char* sep = strrchr(value, ':');
       unsigned char digest[32];
-      if (sep == NULL || sep == value || !tweak_parse_sha256(sep + 1, digest) ||
-          g_config.approval_count >= MAX_APPROVALS) {
+      if (sep == NULL || sep == value || !tweak_parse_sha256(sep + 1, digest)) {
         g_config.malformed_approvals++;
+        continue;
+      }
+      if (g_config.approval_count >= MAX_APPROVALS) {
+        config_warn("line %d: more than %d dylib-sha256 lines; ignored",
+                    line_no, MAX_APPROVALS);
         continue;
       }
       *sep = '\0';
@@ -365,6 +402,9 @@ static void config_load(const char* path) {
         g_config.approval_enforce = 1;
         g_config.approval_mode_invalid = 1;
       }
+
+    } else {
+      config_warn("line %d: unknown setting '%.40s'; ignored", line_no, key);
     }
   }
 
@@ -732,6 +772,9 @@ static int dylib_policy_for(int i, const char* subject, int ignore_case,
  * app's own Info.plist, or NULL when the program is not in an app bundle. A
  * dylib is injected only if its policy says so for both, so a made-up label
  * can neither pull a dylib into an app it isn't meant for nor dodge a deny. */
+static void copy_printable(char* out, size_t out_size, const char* in,
+                           size_t in_len, int ascii_only);
+
 static const char* build_dyld_for_bundle(const char* bundle_id,
                                          const char* verified, char* out_buf,
                                          size_t out_size) {
@@ -748,9 +791,14 @@ static const char* build_dyld_for_bundle(const char* bundle_id,
     if (should_inject && verified != NULL) {
       const char* verified_reason = "";
       if (!dylib_policy_for(i, verified, 1, &verified_reason)) {
+        /* The identifier is whatever the app's Info.plist holds. */
+        char verified_log[256];
+        copy_printable(verified_log, sizeof(verified_log), verified,
+                       strlen(verified), 1);
         LOG("SKIP dylib[%d] %s: the label %s says inject, the app's own "
             "identifier (%s) says %s",
-            i, g_config.dylibs[i].path, bundle_id, verified, verified_reason);
+            i, g_config.dylibs[i].path, bundle_id, verified_log,
+            verified_reason);
         should_inject = 0;
         reason = "label and app identifier disagree";
       }
@@ -2155,10 +2203,9 @@ int main(int argc, char* argv[]) {
   {
     /* The config decides what runs in every app: with approvals enforced it has to be root-controlled. */
     const char* cfg = config_path != NULL ? config_path : "/opt/dynject/etc/dynjectd.conf";
-    const char* why = "";
-    int fd = tweak_open_trusted(cfg, geteuid(), &why);
-    if (fd >= 0) {
-      close(fd);
+    const char* why = g_config_untrusted_reason;
+    if (g_config_trusted) {
+      /* the file that was parsed is the one that passed the check */
     } else if (g_config.approval_enforce) {
       LOG("ERROR config %s isn't root-controlled (%s); dylib-approval:enforce refuses to start", cfg, why);
       return 1;

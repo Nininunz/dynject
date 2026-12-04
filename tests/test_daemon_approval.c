@@ -117,6 +117,29 @@ int main(void) {
   /* No approval lines and no mode: audit, so everything allowed is injected, as before approvals existed. */
   snprintf(text, sizeof(text), "dylib:%s:allow\ndylib:%s:allow\n", g_a, g_b);
   load(text);
+  /* The config was read through the same checked open the dylibs get. */
+  assert(g_config_trusted == 1);
+  {
+    /* Through a symlink the check fails. The file is still read by name, and
+     * the daemon knows it wasn't the checked one (enforce then refuses to start). */
+    char conf_link[PATH_MAX];
+    snprintf(conf_link, sizeof(conf_link), "%s/conf-link", g_dir);
+    unlink(conf_link);
+    assert(symlink(g_conf, conf_link) == 0);
+    config_set_defaults();
+    config_load(conf_link);
+    assert(g_config_trusted == 0 && g_config.dylib_count == 2);
+    assert(strstr(g_config_untrusted_reason, "symlinked") != NULL);
+    unlink(conf_link);
+    /* A file others can write fails it too. */
+    assert(chmod(g_conf, 0666) == 0);
+    config_set_defaults();
+    config_load(g_conf);
+    assert(g_config_trusted == 0 && g_config.dylib_count == 2);
+    assert(chmod(g_conf, 0644) == 0);
+    load(text);
+    assert(g_config_trusted == 1);
+  }
   assert(!g_config.approval_enforce && g_config.dylibs[0].has_approval == 0);
   expect(both);
 

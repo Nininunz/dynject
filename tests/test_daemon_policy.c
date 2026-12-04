@@ -487,6 +487,25 @@ static void check_config(void) {
   assert(g_config.dylibs[0].override_count == 0 && g_config.allow_count == 0 && g_config.deny_count == 0);
   assert(g_config_warning_count == 3 && warned("empty pattern") && warned("empty allow rule") && warned("empty deny rule"));
 
+  /* lines that used to be dropped without a word are reported */
+  load_config("dylib:/x.dylib\njust some words\nui-apps:no\ndylib-override:/x.dylib\ndylib-override:/x.dylib:deny\n");
+  assert(g_config.dylib_count == 1 && g_config.dylibs[0].override_count == 0 && g_config.inject_ui_apps == 1);
+  assert(g_config_warning_count == 4 && warned("line 2: no ':'") && warned("line 3: unknown setting 'ui-apps'") &&
+         warned("line 4: dylib-override needs") && warned("line 5: dylib-override needs"));
+  /* a comment and a blank line are not */
+  load_config("# a note\n\n   \ndylib:/x.dylib\n");
+  assert(g_config_warning_count == 0);
+  {
+    static char many[70 * 100];
+    size_t at = 0;
+    for (int i = 0; i < 66; i++) {
+      at += (size_t)snprintf(many + at, sizeof(many) - at, "dylib-sha256:/d%d.dylib:%064d\n", i, 0);
+    }
+    load_config(many);
+    assert(g_config.approval_count == MAX_APPROVALS && g_config.malformed_approvals == 0);
+    assert(g_config_warning_count == 2 && warned("line 65: more than 64 dylib-sha256 lines"));
+  }
+
   /* a line longer than the buffer is dropped whole; its tail is not a line of its own */
   {
     static char text[PATH_MAX + 400];
@@ -636,6 +655,27 @@ static void check_log_lines(void) {
   fclose(file);
   assert(lines == 1600);
   unlink("build/log-test.txt");
+
+  /* An app's identifier comes from its own Info.plist. A line break in it
+   * must not start a line of its own in the log. */
+  {
+    char value[4096];
+    log_init("t", "build/log-test.txt", 0);
+    assert(build_dyld_for_bundle("application.second.1.2",
+                                 "application.evil\n[dynjectd 00:00:00] dynjectd: forged.",
+                                 value, sizeof(value)));
+    assert(strcmp(value, "DYLD_INSERT_LIBRARIES=dynjectd.c") == 0);
+    file = fopen("build/log-test.txt", "r");
+    assert(file != NULL);
+    lines = 0;
+    while (fgets(line, sizeof(line), file) != NULL) {
+      assert(strstr(line, "identifier (application.evil?[dynjectd 00:00:00] dynjectd: forged.)") != NULL);
+      lines++;
+    }
+    fclose(file);
+    assert(lines == 1);
+    unlink("build/log-test.txt");
+  }
 }
 
 /* A path that doesn't fit is left out whole, never cut. */
